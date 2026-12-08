@@ -40,6 +40,7 @@ class FakeRemote:
         self.deny, self.temp, self.tracking = {}, {}, {}
         self.ipset, self.allow, self.wp_login, self.web_allow = set(), set(), set(), {}
         self.country = 'US'
+        self.hosted = set()
         self.calls = []
         self.fail = False
         self.omit_verify = False
@@ -62,6 +63,8 @@ class FakeRemote:
         words = shlex.split(remote_command)
         assert words[:3] == ['bash', '-s', '--'], words
         mode, ip = words[3], words[4]
+        if mode == 'hosted':
+            return mod.Result(0, f'hosted={"yes" if ip in self.hosted else "no"}\n', '')
         out = self.evidence(ip)
         if mode == 'apply' and ip not in self.allow:
             if self.deny.pop(ip, None) is not None:
@@ -100,6 +103,8 @@ class FakeSystem:
         for f in (self.deny_file, self.allow_file, self.tempban_file, self.tempallow_file, self.tracking_file):
             f.write_text('')
         self.wp_file.write_text('Allow from 203.0.113.9\n')
+        self.userdomains = self.etc / 'userdomains'
+        self.userdomains.write_text('example.org: pat\naddon.example.com: pat\n*: nobody\n')
         self.ipset = set()
         self.country = 'US'
         self.configtest_rc = 0
@@ -119,6 +124,7 @@ class FakeSystem:
                       tempban_file=str(self.tempban_file), tempallow_file=str(self.tempallow_file),
                       tracking_file=str(self.tracking_file), blocklist_glob=str(self.etc / 'csf.block.*'),
                       wp_login_allow_file=str(self.wp_file), extra_protected=('162.252.82.190',),
+                      userdomains=str(self.userdomains),
                       endpoint_logs=(str(self.etc / 'domlog'),))
         values.update(overrides)
         return mod.Config(**values)
@@ -270,6 +276,14 @@ class ValidationTests(unittest.TestCase):
             with self.assertRaises(mod.Invalid, msg=repr(value)):
                 mod.validate_ip(value, set())
 
+    def test_website_host_normalizes_to_a_bare_hostname(self):
+        cases = {'https://www.Example.org/path?q=1': 'example.org', 'example.org.': 'example.org',
+                 'HTTP://user:pw@Shop.Example.com:8443/x': 'shop.example.com', 'www.example.org/#top': 'example.org',
+                 'Unknown': '', '': '', None: '', 'http://[2001:db8::1]/': '', '1.2.3.4': '', 'exa mple.org': 'exa',
+                 'example..org': '', '-bad.example.org': ''}
+        for value, expected in cases.items():
+            self.assertEqual(mod.website_host(value), '' if expected == 'exa' else expected, value)
+
     def test_parse_request_rejects_non_json_and_cleans_text(self):
         for raw in (b'not json', b'[1,2]', b'\xff\xfe', b'"text"'):
             with self.assertRaises(mod.Invalid):
@@ -418,7 +432,7 @@ class ProcessingTests(Base):
 
     def test_unblocked_ip_is_not_allowlisted_beyond_the_web(self):
         self.sys.add_deny(CLIENT)
-        self.submit(name='Pat\nInclude /etc/shadow', website='x.org; rm -rf /')
+        self.submit(name='Pat\nInclude /etc/shadow', website='example.org/ ; rm -rf /')
         self.run_one()
         ta = [argv for argv in self.sys.commands('csf') if argv[1] == '-ta']
         self.assertEqual(sorted(argv[5] for argv in ta), ['443', '80'])
@@ -447,6 +461,60 @@ class ProcessingTests(Base):
         self.assertEqual([shlex.split(c)[3] for c in self.sys.remote.calls], ['check', 'wp-only'])
         self.assertEqual(self.sys.temp_ports(CLIENT), [])
         self.assertIn('wp-login GeoIP exception', self.sys.mail[0].get_content())
+
+    def test_unhosted_website_is_refused_without_any_firewall_or_wp_login_change(self):
+        self.sys.country = 'CA'
+        self.sys.remote.country = 'CA'
+        self.sys.add_tracking(CLIENT)
+        self.submit(website='https://unhosted.example.net/contact')
+        o = self.run_one()
+        self.assertEqual((o['outcome'], o['errors']), ('refused', []))
+        self.assertIn('site not hosted by us', o['detail'])
+        self.assertEqual(self.sys.firewall_mutations(), [])
+        self.assertEqual(self.sys.commands('apachectl'), [])
+        self.assertEqual(self.sys.lines(self.sys.wp_file), ['Allow from 203.0.113.9'])
+        self.assertIn(CLIENT, self.sys.ipset)
+        self.assertEqual([shlex.split(c)[3] for c in self.sys.remote.calls], ['hosted'])
+        self.assertEqual(self.sys.wakes, [])
+        self.assertEqual(len(self.sys.mail), 1)
+        self.assertIn('refused', self.sys.mail[0]['Subject'])
+        self.assertIn('site not hosted by us: likely spam or pentest', self.sys.mail[0].get_content())
+
+    def test_blank_or_malformed_website_is_refused_without_asking_dc2_5(self):
+        for website in ('', 'not a website', 'http://[2001:db8::1]/'):
+            self.submit(website=website)
+            o = self.run_one()
+            self.assertEqual(o['outcome'], 'refused', website)
+            self.clock[0] += 3600
+        self.assertEqual((self.sys.firewall_mutations(), self.sys.remote.calls), ([], []))
+
+    def test_hosted_addon_domain_is_processed_normally(self):
+        self.sys.country = 'CA'
+        self.sys.remote.country = 'CA'
+        self.submit(website='HTTPS://www.Addon.Example.com:443/contact?x=1')
+        o = self.run_one()
+        self.assertEqual((o['outcome'], o['errors']), ('not-blocked', []))
+        self.assertIn(f'Allow from {CLIENT}', self.sys.lines(self.sys.wp_file))
+        self.assertEqual([shlex.split(c)[3] for c in self.sys.remote.calls], ['check', 'wp-only'])
+
+    def test_site_hosted_only_on_dc2_5_is_processed(self):
+        self.sys.remote.hosted.add('legacy.example.org')
+        self.sys.add_tracking(CLIENT)
+        self.submit(website='legacy.example.org')
+        o = self.run_one()
+        self.assertEqual(o['outcome'], 'unblocked')
+        self.assertEqual([shlex.split(c)[3] for c in self.sys.remote.calls], ['hosted', 'check', 'apply'])
+
+    def test_unconfirmed_hosting_changes_nothing_and_needs_attention(self):
+        self.sys.remote.fail = True
+        self.sys.add_tracking(CLIENT)
+        self.submit(website='legacy.example.org')
+        o = self.run_one()
+        self.assertEqual(o['outcome'], 'refused')
+        self.assertTrue(any(e.startswith('dc2-5:') for e in o['errors']))
+        self.assertEqual(self.sys.firewall_mutations(), [])
+        self.assertIn(CLIENT, self.sys.ipset)
+        self.assertIn('needs attention', self.sys.mail[0]['Subject'])
 
     def test_existing_csf_allow_outranks_bans_so_nothing_changes(self):
         self.sys.allow_file.write_text(f'{CLIENT} # earlier manual allow\n')
@@ -776,6 +844,19 @@ class RemoteScriptTests(unittest.TestCase):
         result = self.run_script('apply', CLIENT, 'x', SWALLOW='1')
         self.assertIn(f'csf -ta {CLIENT} 30d -p 443 -d in x', self.logged())
         self.assertIsNotNone(mod.normalize_remote(result['verify']))
+
+    def test_hosted_mode_reads_userdomains_and_rejects_bad_hosts(self):
+        ud = self.root / 'userdomains'
+        ud.write_text('example.org: pat\nexample.org.uk: other\n*: nobody\n')
+        self.assertEqual(self.run_script('hosted', 'example.org', USERDOMAINS=str(ud))['evidence'], {'hosted': 'yes'})
+        self.assertEqual(self.run_script('hosted', 'example.net', USERDOMAINS=str(ud))['evidence'], {'hosted': 'no'})
+        self.assertEqual(self.run_script('hosted', 'org', USERDOMAINS=str(ud))['evidence'], {'hosted': 'no'})
+        for host in ('x;id', '*', '', 'EXAMPLE.ORG'):
+            self.assertEqual(self.run_script('hosted', host, rc=2, USERDOMAINS=str(ud))['error'], 'invalid host', host)
+        missing = self.root / 'missing'
+        self.assertEqual(self.run_script('hosted', 'example.org', rc=2, USERDOMAINS=str(missing))['error'],
+                         'userdomains unreadable')
+        self.assertEqual(self.mutations(), [])
 
     def test_remote_side_rejects_injection_even_if_the_caller_did_not(self):
         for ip in ('1.2.3.4;id', '2a00::1%eth0', ''):

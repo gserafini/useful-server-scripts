@@ -16,6 +16,13 @@ to /home/serafini/whitelistmyip-spool/. systemd (whitelistmyip-process.path)
 runs this processor as root. It opens the spool without following links,
 re-validates every field and records the block evidence on dc3-1 and dc2-5.
 
+The website named in the request must be a cPanel domain (main, addon, parked or
+subdomain) in /etc/userdomains on dc3-1 or dc2-5. A request for any other site is
+spam or a pentest (Gabriel, 2026-12-07, server_ops B2039): it is refused before any
+evidence is gathered, with no firewall or wp-login change on either host, one email
+and no ClaudeGram wake. If dc2-5 cannot answer, the request is refused and the email
+asks for attention.
+
 Nothing changes for an IP that is not blocked, apart from an Apache wp-login
 GeoIP exception when that server's GeoIP data does not place it in the US. A
 client may lift what our automation did: lfd login and ModSecurity counts
@@ -55,6 +62,7 @@ import time
 import unicodedata
 
 REQUEST_ID = re.compile(r'^[0-9]{10}-[0-9a-f]{16}$')
+HOST_NAME = re.compile(r'^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$')
 IP_TEXT = re.compile(r'^[0-9a-f:.]+$')
 TMP_PREFIX = '.tmp-'
 REJECTED_PREFIX = '.rejected-'
@@ -89,7 +97,19 @@ local BAN_TOOL=${BAN_TOOL:-/usr/local/bin/csf_ban_wp_login_attackers}
 local IPSET_NAME=${IPSET_NAME:-high_volume_bans}
 local WEB_TTL=${WEB_TTL:-30d}
 local mode=${1:-} ip=${2:-} comment=${3:-}
-case $mode in check|apply|wp-only) ;; *) echo 'error=invalid mode'; return 2 ;; esac
+case $mode in check|apply|wp-only|hosted) ;; *) echo 'error=invalid mode'; return 2 ;; esac
+if [ "$mode" = hosted ]; then
+    # Second argument is a website host; answer whether a cPanel account on this server has it.
+    local host=$ip ud=${USERDOMAINS:-/etc/userdomains}
+    case $host in ''|*[!a-z0-9.-]*|.*|*.|*..*) echo 'error=invalid host'; return 2 ;; esac
+    [ -r "$ud" ] || { echo 'error=userdomains unreadable'; return 2; }
+    if awk -v h="$host:" '$1 == h { f = 1; exit } END { exit !f }' "$ud" </dev/null 2>/dev/null; then
+        echo 'hosted=yes'
+    else
+        echo 'hosted=no'
+    fi
+    return 0
+fi
 case $ip in ''|*[!0-9a-f:.]*) echo 'error=invalid ip'; return 2 ;; esac
 case $comment in ''|*[!A-Za-z0-9\ .,_@:/\(\)+-]*) comment='WhitelistMyIP.com request' ;; esac
 
@@ -206,6 +226,7 @@ class Config:
     tracking_file: str = '/etc/csf/ipset_tracking_high_volume_bans.log'
     blocklist_glob: str = '/var/lib/csf/csf.block.*'
     wp_login_allow_file: str = '/root/csf_whitelist_ips.conf'
+    userdomains: str = '/etc/userdomains'
     apachectl: str = '/usr/sbin/apachectl'
     sendmail: str = '/usr/sbin/sendmail'
     geoiplookup: str = '/usr/bin/geoiplookup'
@@ -303,6 +324,24 @@ def validate_ip(value, protected):
     if str(ip) in protected:
         raise Refused(f'{ip} belongs to our own infrastructure')
     return ip
+
+
+def website_host(value):
+    """The bare host a client typed: no scheme, credentials, port, path or leading www; '' if not a hostname."""
+    text = (value or '').strip().lower() if isinstance(value, str) else ''
+    if '://' in text:
+        text = text.split('://', 1)[1]
+    text = re.split(r'[/?#\s]', text, maxsplit=1)[0].rsplit('@', 1)[-1]
+    if text.startswith('['):
+        return ''
+    text = text.split(':', 1)[0].rstrip('.')
+    try:
+        text = text.encode('idna').decode('ascii')
+    except UnicodeError:
+        return ''
+    if text.startswith('www.'):
+        text = text[4:]
+    return text if HOST_NAME.match(text) else ''
 
 
 def load_record(raw):
@@ -716,6 +755,29 @@ class Processor:
             return parsed, f'{name}: {mode} returned no verification'
         return parsed, None
 
+    def hosted_on(self, host):
+        """(server name, errors): where a cPanel account has this site, or (None, errors) when none does."""
+        errors = []
+        if not host:
+            return None, errors
+        try:
+            with open(self.cfg.userdomains, encoding='utf-8', errors='replace') as handle:
+                if any(line.split(':', 1)[0].strip() == host for line in handle if ':' in line):
+                    return self.cfg.local_name, errors
+        except OSError as exc:
+            errors.append(f'{self.cfg.local_name}: cannot read {self.cfg.userdomains}: {exc.strerror}')
+        for name, target, port in self.cfg.remotes:
+            command = 'bash -s -- ' + ' '.join(shlex.quote(x) for x in ('hosted', host))
+            argv = [self.cfg.ssh, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-p', port, target, command]
+            result = self.read_only(argv, timeout=45, input=REMOTE_SCRIPT)
+            answer = parse_remote(result.out)
+            if result.rc == 0 and answer['evidence'].get('hosted') == 'yes':
+                return name, errors
+            if result.rc != 0 or answer['error'] or answer['evidence'].get('hosted') != 'no':
+                detail = answer['error'] or (result.err.strip().splitlines() or [''])[-1][:200]
+                errors.append(f'{name}: hosting check failed (exit {result.rc}) {detail}'.strip())
+        return None, errors
+
     # --- actions -----------------------------------------------------------
     def apply_local(self, req, ev, comment):
         cfg, ip, actions, errors = self.cfg, req.ip, {}, []
@@ -806,7 +868,16 @@ class Processor:
             limited = self.gate(req.ip, state)
             if limited:
                 return self.new_outcome(req, limited, notify=False)
-        o = self.new_outcome(req, 'pending')
+        host = website_host(req.website)
+        where, host_errors = self.hosted_on(host)
+        if where is None:
+            # Gabriel, 2026-12-07 (B2039): a request for a site we do not host is spam or a pentest.
+            # Refuse before gathering evidence: no firewall or wp-login change on either host, no wake.
+            shown = host or json.dumps(req.website)
+            detail = (f'site not hosted by us: likely spam or pentest ({shown})' if not host_errors else
+                      f'could not confirm that {shown} is hosted by us, so nothing was changed')
+            return self.new_outcome(req, 'refused', detail=detail, errors=host_errors)
+        o = self.new_outcome(req, 'pending', hosted_on=where)
         o['rdns'], o['geoip'], country = self.describe_ip(req.ip)
         local = self.local_evidence(req.ip)
         local['country'] = country or 'unknown'
