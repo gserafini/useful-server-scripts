@@ -60,7 +60,7 @@ class GuardTests(unittest.TestCase):
   r=capture_fixture(p,1,cleanup_budget=3,clock=c,identity_reader=lambda pid:i,signal_group=signal_and_reap,parent_pid=77);self.assertEqual(len(s),1);self.assertLessEqual(c.now,4)
 class PrivateOwnedProcess(unittest.TestCase):
  def test_actual_owned_group_timeout_is_bounded_and_partial_output_retained(self):
-  root=Path(tempfile.mkdtemp(prefix='fixture-owner-proof-',dir=os.environ['TMPDIR']))
+  root=Path(tempfile.mkdtemp(prefix='fixture-owner-proof-',dir=(os.environ.get('TMPDIR') or os.path.expanduser('~/.cache'))))
   argv=[sys.executable,'-B','-S','-c','import time; print("synthetic-owned-marker",flush=True); time.sleep(20)']
   started=time.monotonic();proc=spawn_fixture(argv,cwd=root,env={'PATH':'/usr/bin:/bin','LANG':'C','TMPDIR':str(root)},stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
   result=capture_fixture(proc,.15,cleanup_budget=1)

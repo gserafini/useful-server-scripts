@@ -5,7 +5,7 @@ from fixture_process_guard import capture_fixture,run_fixture,spawn_fixture
 SOURCE=Path(__file__).resolve().parents[1]/'scripts/csf_ban_wp_login_attackers'
 class CLIProcesses(unittest.TestCase):
  def setUp(self):
-  self.root=Path(tempfile.mkdtemp(prefix='cli-process-fixture-',dir=os.environ['TMPDIR']));self.bin=self.root/'bin';self.bin.mkdir(mode=0o700);(self.root/'tmp').mkdir(mode=0o700);(self.root/'logs').mkdir(mode=0o700)
+  self.root=Path(tempfile.mkdtemp(prefix='cli-process-fixture-',dir=(os.environ.get('TMPDIR') or os.path.expanduser('~/.cache'))));self.bin=self.root/'bin';self.bin.mkdir(mode=0o700);(self.root/'tmp').mkdir(mode=0o700);(self.root/'logs').mkdir(mode=0o700)
   self.tracker=self.root/'tracker';self.tracker.write_text('203.0.113.9 # retained\n');self.tracker.chmod(0o600)
   for name,text in [('allow',''),('ignore',''),('deny',''),('csf.conf','DENY_IP_LIMIT = "200"\n'),('csfpost',''),('tempip',''),('lfd.log',''),('live','203.0.113.9\n')]:
    f=self.root/name;f.write_text(text);f.chmod(0o600)

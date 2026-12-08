@@ -5,7 +5,7 @@ from fixture_process_guard import run_fixture
 SCRIPT=Path(os.environ.get('SCRIPT',Path(__file__).resolve().parents[1]/'scripts/csf_ban_wp_login_attackers'))
 class BatchTests(unittest.TestCase):
  def run_case(self,inputs,tracker='',fail_ip='',bad_tracker=False,single=False,initial_live='',publish_fail=False,cleanup_advance=0,cleanup_exit=0):
-  root=Path(os.environ['TMPDIR']);d=Path(tempfile.mkdtemp(prefix='batch-fixture-',dir=root));src=SCRIPT.read_text();functions=[]
+  root=Path((os.environ.get('TMPDIR') or os.path.expanduser('~/.cache')));d=Path(tempfile.mkdtemp(prefix='batch-fixture-',dir=root));src=SCRIPT.read_text();functions=[]
   for name in ['validate_ip','tracking_lock','tracking_snapshot','tracking_publish','tracking_discard','tracking_record_failure','filter_ipv4_records_against_policy','blacklist_preflight','blacklist_report_inputs','blacklist_cleanup_ip','execute_blacklist_batch','perform_blacklist','perform_blacklist_file','report_ban_counts']:
    match=re.search(r'^'+name+r'\(\) \{.*?^\}',src,re.S|re.M);self.assertIsNotNone(match,name);functions.append(match.group(0))
   (d/'input').write_text(inputs);(d/'tracker').write_text(tracker);(d/'allow').write_text('');(d/'deny').write_text('');(d/'live').write_text(initial_live);(d/'events').write_text('')

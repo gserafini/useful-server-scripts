@@ -5,7 +5,7 @@ from fixture_process_guard import capture_fixture,run_fixture,spawn_fixture
 SCRIPT=Path(__file__).resolve().parents[1]/'scripts/csf_ban_wp_login_attackers'
 class TransactionTests(unittest.TestCase):
  def setUp(self):
-  self.root=Path(tempfile.mkdtemp(prefix='tracker-txn-',dir=os.environ['TMPDIR']));self.tracker=self.root/'tracker';self.tracker.write_text('203.0.113.9 # retain\n');self.tracker.chmod(0o600)
+  self.root=Path(tempfile.mkdtemp(prefix='tracker-txn-',dir=(os.environ.get('TMPDIR') or os.path.expanduser('~/.cache'))));self.tracker=self.root/'tracker';self.tracker.write_text('203.0.113.9 # retain\n');self.tracker.chmod(0o600)
   source=SCRIPT.read_text();pieces=[]
   for name in ['tracking_lock','tracking_snapshot','tracking_publish','tracking_discard']:
    match=re.search(r'^'+name+r'\(\) \{.*?^\}',source,re.S|re.M)

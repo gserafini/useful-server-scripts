@@ -5,7 +5,7 @@ from fixture_process_guard import run_fixture
 SOURCE=Path(__file__).resolve().parents[1]/'scripts/csf_ban_wp_login_attackers'
 class CleanupTests(unittest.TestCase):
  def setUp(self):
-  self.root=Path(tempfile.mkdtemp(prefix='cleanup-fixture-',dir=os.environ['TMPDIR']));self.bin=self.root/'bin';self.bin.mkdir(mode=0o700)
+  self.root=Path(tempfile.mkdtemp(prefix='cleanup-fixture-',dir=(os.environ.get('TMPDIR') or os.path.expanduser('~/.cache'))));self.bin=self.root/'bin';self.bin.mkdir(mode=0o700)
   self.function=re.search(r'^blacklist_cleanup_ip\(\) \{.*?^\}',SOURCE.read_text(),re.S|re.M).group(0)
   shim=self.bin/'timeout';shim.write_text('''#!/usr/bin/python3.12
 import json,os,sys
