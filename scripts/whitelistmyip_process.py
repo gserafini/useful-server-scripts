@@ -79,6 +79,7 @@ ACTED = {'unblocked', 'not-blocked', 'held', 'refused'}
 QUIET = {'invalid', 'duplicate', 'rate-limited', 'rate-limited-global'}
 SAFE_ENV = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root',
             'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8'}
+WAKE_USER_ERROR = 'Set CLAUDEGRAM_USER_ID to the owner ID in the processor service environment'
 
 # Runs on dc2-5 (CentOS 6, bash 4.1, no Python): ssh ... 'bash -s -- MODE IP COMMENT'.
 # Everything sits inside main() so bash has read the whole script before any
@@ -240,6 +241,7 @@ class Config:
     mail_from: str = 'WhitelistMyIP.com <root@dc3-1.serafinihosting.com>'
     wake_chat: str = '-5190961854'
     wake_delay: str = '10s'
+    wake_user_id: str = dataclasses.field(default_factory=lambda: os.environ.get('CLAUDEGRAM_USER_ID', ''))
     local_name: str = 'dc3-1'
     remotes: tuple = (('dc2-5', 'root@dc2-5.serafinihosting.com', '22022'),)
     extra_protected: tuple = ('162.252.82.190', '181.214.133.151', '198.54.114.2', '198.54.116.2')
@@ -275,12 +277,12 @@ class Request:
 
 
 class Runner:
-    """Run argument-list commands with a fixed environment; never through a shell."""
+    """Run argument-list commands with an explicitly supplied environment; never through a shell."""
 
-    def run(self, argv, *, input=None, timeout=60, mutating=False):
+    def run(self, argv, *, input=None, timeout=60, mutating=False, env=None):
         try:
             proc = subprocess.run(argv, input=input, capture_output=True, text=True, errors='replace',
-                                  timeout=timeout, env=SAFE_ENV,
+                                  timeout=timeout, env={**SAFE_ENV, **(env or {})},
                                   stdin=subprocess.DEVNULL if input is None else None)
         except FileNotFoundError:
             return Result(127, '', f'{argv[0]}: not found')
@@ -610,11 +612,11 @@ class Processor:
     def read_only(self, argv, timeout=30, input=None):
         return self.runner.run(argv, input=input, timeout=timeout, mutating=False)
 
-    def mutate(self, argv, timeout=120, input=None):
+    def mutate(self, argv, timeout=120, input=None, env=None):
         if self.dry_run:
             self.log('DRY-RUN would run: ' + shlex.join(argv))
             return Result(0, '', '')
-        return self.runner.run(argv, input=input, timeout=timeout, mutating=True)
+        return self.runner.run(argv, input=input, timeout=timeout, mutating=True, env=env)
 
     def state_path(self, *parts):
         return os.path.join(self.cfg.state_dir, *parts)
@@ -1035,6 +1037,15 @@ class Processor:
         result = self.mutate([self.cfg.sendmail, '-odf', '-t', '-oi'], timeout=90, input=text)
         return None if result.rc == 0 else f'sendmail failed (exit {result.rc})'
 
+    def send_wake(self, message):
+        if not re.fullmatch(r'[1-9][0-9]*', self.cfg.wake_user_id):
+            return Result(78, err=WAKE_USER_ERROR)
+        argv = [self.cfg.node, self.cfg.jobs_cli, 'brb', self.cfg.wake_delay, '--chat', self.cfg.wake_chat, '--', '-']
+        return self.mutate(argv, timeout=60, input=message, env={
+            'CLAUDEGRAM_USER_ID': self.cfg.wake_user_id,
+            'CLAUDEGRAM_API_URL': 'http://127.0.0.1:3100',
+        })
+
     def notify(self, o, state):
         if o['outcome'] == 'rate-limited-global':
             if self.now() - state.get('global_alert_ts', 0) >= 3600:
@@ -1062,10 +1073,10 @@ class Processor:
             if error:
                 o['errors'].append(error)
         if o.get('wake'):
-            argv = [self.cfg.node, self.cfg.jobs_cli, 'brb', self.cfg.wake_delay, '--chat', self.cfg.wake_chat, '--', '-']
-            result = self.mutate(argv, timeout=60, input=self.wake_text(o))
+            result = self.send_wake(self.wake_text(o))
             if result.rc != 0:
-                o['errors'].append(f'ClaudeGram wake failed (exit {result.rc})')
+                detail = f': {WAKE_USER_ERROR}' if result.err == WAKE_USER_ERROR else ''
+                o['errors'].append(f'ClaudeGram wake failed (exit {result.rc}){detail}')
 
     @staticmethod
     def changed(o):

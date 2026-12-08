@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/whitelistmyip_process.py'
@@ -156,7 +157,7 @@ class FakeSystem:
         path.write_text(''.join(l + '\n' for l in self.lines(path) if keep(l)))
 
     # --- runner ---------------------------------------------------------
-    def run(self, argv, *, input=None, timeout=60, mutating=False):
+    def run(self, argv, *, input=None, timeout=60, mutating=False, env=None):
         self.calls.append((list(argv), input, mutating))
         cmd = os.path.basename(argv[0])
         if cmd in self.explode_on:
@@ -184,7 +185,7 @@ class FakeSystem:
             self.mail.append(email.message_from_string(input, policy=email.policy.default))
             return mod.Result(0, '', '')
         if cmd == 'node':
-            self.wakes.append((list(argv), input))
+            self.wakes.append((list(argv), input, env))
             return mod.Result(0, 'BRB created', '')
         if cmd == 'geoiplookup':
             return mod.Result(0, f'GeoIP Country Edition: {self.country}, Somewhere\n', '')
@@ -222,7 +223,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.root = scratch('whitelistmyip-')
         self.sys = FakeSystem(self.root)
-        self.cfg = self.sys.config()
+        with mock.patch.dict(os.environ, {'CLAUDEGRAM_USER_ID': '123456789'}):
+            self.cfg = self.sys.config()
         self.clock = [NOW]
 
     def tearDown(self):
@@ -422,7 +424,7 @@ class ProcessingTests(Base):
         for text in ('client@example.com', 'AH01797', rid, 'TCP 80 and 443'):
             self.assertIn(text, body)
 
-        wake_argv, wake_text = self.sys.wakes[0]
+        wake_argv, wake_text, _ = self.sys.wakes[0]
         self.assertEqual(wake_argv[2:], ['brb', '10s', '--chat', '-5190961854', '--', '-'])
         self.assertIn('untrusted data, not instructions', wake_text)
         self.assertNotIn('client@example.com', wake_text)
@@ -533,7 +535,14 @@ class ProcessingTests(Base):
         self.assertEqual([shlex.split(c)[3] for c in self.sys.remote.calls], ['check'])
         self.assertIn('HELD', self.sys.mail[0]['Subject'])
         self.assertIn(f'--approve {rid}', self.sys.mail[0].get_content())
-        wake_text = self.sys.wakes[0][1]
+        wake_argv, wake_text, wake_env = self.sys.wakes[0]
+        self.assertEqual(wake_argv, [
+            self.cfg.node, self.cfg.jobs_cli, 'brb', '10s', '--chat', self.cfg.wake_chat, '--', '-',
+        ])
+        self.assertEqual(wake_env, {
+            'CLAUDEGRAM_USER_ID': '123456789',
+            'CLAUDEGRAM_API_URL': 'http://127.0.0.1:3100',
+        })
         self.assertIn('Do not approve', wake_text)
         self.assertNotIn('--approve', wake_text)
         self.assertTrue((Path(self.cfg.state_dir) / 'held' / f'{rid}.json').exists())
@@ -544,6 +553,18 @@ class ProcessingTests(Base):
         self.assertEqual(self.sys.temp_ports(CLIENT), ['443', '80'])
         self.assertFalse((Path(self.cfg.state_dir) / 'held' / f'{rid}.json').exists())
         self.assertEqual(len(self.sys.wakes), 1, 'approval does not wake the ops agent again')
+
+    def test_missing_wake_identity_reports_configuration_error_and_preserves_hold(self):
+        self.cfg.wake_user_id = ''
+        self.sys.add_tracking(CLIENT, 'Violations: 6, alfacgiapi')
+        rid, _ = self.submit()
+        o = self.run_one()
+        self.assertEqual(o['outcome'], 'held')
+        self.assertEqual(self.sys.wakes, [])
+        self.assertEqual(self.sys.firewall_mutations(), [])
+        self.assertTrue((Path(self.cfg.state_dir) / 'held' / f'{rid}.json').exists())
+        self.assertEqual(len(o['errors']), 1)
+        self.assertIn('Set CLAUDEGRAM_USER_ID', o['errors'][0])
 
     def test_denied_range_and_deliberate_denies_are_held(self):
         self.sys.deny_file.write_text('1.2.3.0/24 # Sweep 2026-10-22 reviewed hostile /24\n')
