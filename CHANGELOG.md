@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep existing bans during automatic scans at capacity. Verify additions in the kernel before counting or tracking them. Report rejected candidates privately and return a failure when protection is incomplete.
+
 - Fix WhitelistMyIP review wakes from the headless processor. Set `CLAUDEGRAM_USER_ID` to the verified owner ID in the host's systemd service environment. The processor passes that identity and the loopback production API URL only to the wake subprocess, while keeping the room destination explicit.
 - Add `wordfence_feed_ban.py` (Python 3): reads Wordfence blocked-IP feeds from the sites listed in `/etc/wordfence-feed-ban.conf` and bans new public IPv4 sources through `csf_ban_wp_login_attackers --blacklist-file -`, one guarded batch per block type, so bans land in the tracked `high_volume_bans` ipset instead of the capped `csf.deny`. It uses exact membership, skips addresses that are already live, protected by the recursive CSF allow/ignore export, on Cloudflare's edge or local, caps new bans per run (default 2000), serializes with the tracking-writer lock, writes `/var/lib/wordfence-feed-ban/last-run.json` and supports `--dry-run`. Example config, cron and logrotate files are in `config/wordfence-feed-ban/`.
 - Rework `wordfence_ban_ips.php` (hosts without Python 3): read sites from the same config file so no real site names live in this public repository; exact IPv4 membership replaces a substring test that treated 1.2.3.4 as banned when 11.2.3.45 was listed; validate public IPv4 sources; treat the helper plugin's empty 200 body as no blocks; add `dryrun=1`; and print nothing when nothing changed, so `| mail -E` sends mail only for real bans or errors.

@@ -119,6 +119,7 @@ ip() {
 }
 
 eval "$function_blocks"
+source "$(dirname "${BASH_SOURCE[0]}")/tracking_fixture_functions.sh"
 
 # dc2-5 runs GNU awk 3.1.7, where interval quantifiers are disabled by
 # default. Exercise the collector with those legacy matching semantics.

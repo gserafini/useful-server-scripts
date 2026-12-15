@@ -89,6 +89,13 @@ grep -q '^del high_volume_bans 192\.0\.2\.60 -exist$' "$sandbox/ipset-calls.log"
 printf '%s\n' "$rebuild_output" | grep -q 'Skipped 1 malformed tracking entries' || fail "rebuild did not report malformed entry"
 printf '%s\n' "$rebuild_output" | grep -q 'Skipped and removed 3 protected local/allowlisted entries' || fail "rebuild did not report protected entries"
 
+# A failed kernel restore cannot be treated as a successful reload.
+before=$(sha256sum "$IP_TRACKING_FILE")
+ipset() { if [ "$1" = restore ]; then return 1; fi; return 0; }
+if repopulate_ipset_from_tracking_file > "$sandbox/failed-restore"; then
+    fail "kernel restore failure was masked"
+fi
+[ "$(sha256sum "$IP_TRACKING_FILE")" = "$before" ] || fail "failed restore changed tracker"
 unset -f ip ipset
 rm -rf "$sandbox"
 trap - EXIT

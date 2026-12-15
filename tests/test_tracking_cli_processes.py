@@ -65,10 +65,10 @@ if name=='csf':
  sys.exit(run_fixture(['/bin/bash',str(root/'cli.sh'),'--rebuild-live-set'],env={'PATH':str(root/'bin')+':/usr/bin:/bin','LANG':'C','TMPDIR':str(root/'tmp')},timeout=8).returncode)
 if name=='geoiplookup':print('GeoIP Country Edition: ZZ, Fixture');sys.exit(0)
 if name=='ip':print('2: eth0 inet 10.20.30.40/24 brd 10.20.30.255 scope global eth0');sys.exit(0)
-if name in ['conntrack','ss','iptables']:sys.exit(0)
+if name in ['conntrack','ss','iptables','logger']:sys.exit(0)
 print('FORBIDDEN native service/cleanup call',name,file=sys.stderr);sys.exit(95)
 '''
-  for name in ['ipset','csf','geoiplookup','ip','conntrack','ss','iptables','systemctl','service','killall','pkill']:
+  for name in ['ipset','csf','geoiplookup','ip','conntrack','ss','iptables','logger','systemctl','service','killall','pkill']:
    f=self.bin/name;f.write_text(fake);f.chmod(0o700)
   syntax=run_fixture(['bash','-n',str(self.cli)],timeout=5,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);self.assertEqual(syntax.returncode,0,syntax.stderr)
   self.env={'PATH':str(self.bin)+':/usr/bin:/bin','LANG':'C','TMPDIR':str(self.root/'tmp')}
@@ -143,4 +143,61 @@ print('FORBIDDEN native service/cleanup call',name,file=sys.stderr);sys.exit(95)
  def test_clear_stale_writer_preserves_concurrent_tracker(self):self.race(['--clear'],'flush','',tty=True)
  def test_clear_success_only_on_private_tty_fixture(self):
   r=self.finish(self.launch(['--clear'],tty=True),'clear');self.assertEqual(r[0],0,r[2]);self.assertEqual(self.tracker.read_bytes(),b'');self.assertEqual((self.root/'live').read_bytes(),b'');self.assertEqual(self.tracker.stat().st_mode&0o777,0o600)
+ def scan_limit(self,cap,ips,fail_ip=None,command="add"):
+  self.cli.write_text(self.cli.read_text().replace("MAX_BANS=250000",f"MAX_BANS={cap}"))
+  if fail_ip:
+   fake=self.bin/'ipset'
+   fake.write_text(fake.read_text().replace("command=args[0]",f"command=args[0]\n if command=='{command}' and args[2]=='{fail_ip}':sys.exit(1)"))
+  for target in (self.cli,self.bin/'ipset'):
+   cmd=['bash','-n',str(target)] if target==self.cli else ['python3.12','-m','py_compile',str(target)]
+   self.assertEqual(run_fixture(cmd,timeout=5).returncode,0)
+  (self.root/'logs'/'access').write_text(''.join(ip+' - - [23/Oct/2026:12:00:00 -0700] "GET /probe?x=php://filter HTTP/1.1" 404 0\n' for ip in ips))
+  result=self.finish(self.launch([]),'pressure')
+  calls=[json.loads(x) for x in (self.root/'calls.jsonl').read_text().splitlines()]
+  self.assertFalse(any(c['name']=='ipset' and (c['args'][0] in ('flush','destroy') or (c['args'][0]=='del' and c['args'][2] not in ('10.20.30.40','127.0.0.1'))) for c in calls),'automatic removal under capacity pressure')
+  return result
+ def test_capacity_counts_only_new_candidates(self):
+  status,out,err=self.scan_limit(2,['203.0.113.9','203.0.113.55','203.0.113.55'])
+  self.assertEqual(status,0,err[-600:])
+  self.assertEqual(set((self.root/'live').read_text().splitlines()),{'203.0.113.9','203.0.113.55'})
+  self.assertEqual(len(self.tracker.read_text().splitlines()),2)
+  self.assertRegex((self.root/"tracker.last-scan").read_text(),r"^[0-9]+ [0-9]+ 1\n$")
+  self.assertIn('203.0.113.9 # retained',self.tracker.read_text())
+ def test_capacity_full_keeps_existing_tracks_success_only(self):
+  status,out,err=self.scan_limit(2,['203.0.113.55','203.0.113.56'])
+  self.assertNotEqual(status,0)
+  self.assertIn('capacity',err)
+  live=set((self.root/'live').read_text().splitlines())
+  self.assertEqual(len(live),2)
+  self.assertIn('203.0.113.9',live)
+  self.assertEqual(live,{x.split()[0] for x in self.tracker.read_text().splitlines()})
+  self.assertEqual(out.count('INSERTED new IP'),1)
+  ledger=self.root/'tracker.last-rejected'
+  self.assertFalse((self.root/"tracker.last-scan").exists())
+  self.assertEqual(ledger.stat().st_mode&0o777,0o600)
+  self.assertIn('capacity',ledger.read_text())
+  self.assertEqual(list(self.root.glob('tracker.txn.*')),[])
+ def test_capacity_unverified_insert_is_reported(self):
+  status,out,err=self.scan_limit(2,['203.0.113.55'],'203.0.113.55','test')
+  self.assertNotEqual(status,0)
+  self.assertNotIn('INSERTED new IP',out)
+  self.assertNotIn('203.0.113.55',self.tracker.read_text())
+  self.assertIn('203.0.113.55 add-or-readback',(self.root/'tracker.last-rejected').read_text())
+  self.assertIn('203.0.113.55',(self.root/'live').read_text().splitlines())
+
+ def test_capacity_protected_overfull_does_not_prune(self):
+  self.tracker.write_text('203.0.113.9 # do not delete\n203.0.113.8 # reviewed\n')
+  (self.root/'live').write_text('203.0.113.9\n203.0.113.8\n')
+  status,out,err=self.scan_limit(1,['203.0.113.55'])
+  self.assertNotEqual(status,0)
+  self.assertIn('203.0.113.9 # do not delete',self.tracker.read_text())
+  self.assertIn('203.0.113.8 # reviewed',self.tracker.read_text())
+  self.assertNotIn('203.0.113.55',self.tracker.read_text())
+ def test_capacity_native_add_failure_not_counted(self):
+  status,out,err=self.scan_limit(3,['203.0.113.55','203.0.113.56'],'203.0.113.55')
+  self.assertNotEqual(status,0)
+  self.assertNotIn('203.0.113.55',self.tracker.read_text())
+  self.assertNotIn('INSERTED new IP to ipset: 203.0.113.55',out)
+  self.assertIn('203.0.113.56',self.tracker.read_text())
+  self.assertIn('203.0.113.9 # retained',self.tracker.read_text())
 if __name__=='__main__':unittest.main(verbosity=2)

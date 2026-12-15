@@ -8,7 +8,7 @@ export PATH
 # It scans web server logs for a comprehensive set of malicious keywords and excessive 
 # access attempts (e.g., failed wp-login, ModSecurity violations, shell file probing).
 # It utilizes IPSET for high-capacity, kernel-level blocking and manages a persistent, 
-# rotatable ban list synchronized with the CSF firewall rules via csfpost.sh.
+# persistent ban list synchronized with the CSF firewall rules via csfpost.sh.
 # NOTE: This script must be run with root privileges (e.g., via root's cron job)
 
 # Prerequisites and important notes:
@@ -2209,7 +2209,7 @@ perform_blacklist() {
     local current_ban_count=${current_ban_count_cmd}
   
     if [ "$current_ban_count" -ge "$MAX_BANS" ]; then
-        echo "WARNING: Ban limit ($MAX_BANS) reached. IP $ip will be added, but the oldest rotatable IP will be removed on the next cron run."
+        echo "WARNING: Ban limit ($MAX_BANS) reached. Check live capacity before adding $ip. No automatic eviction."
     fi
 
     ban_reason="$ban_reason ($country)"
@@ -3598,6 +3598,7 @@ while true; do
       ;;
         --help )
             echo "Usage: $0 [options]"
+            echo "Default scans retain existing bans at capacity. Check failed additions and available memory before resizing."
             echo "Options:"
             echo "  --init                    Initialize ipset and CSF hooks"
             echo "  --rebuild-live-set        Repopulate the live ipset from the tracking file"
@@ -4645,8 +4646,9 @@ echo "--- ⚙️ START: FINAL EXECUTION (Loading bans and calling ipset) ---" > 
 
 # NOTE: The outer command block no longer captures stderr (it now prints to console).
 # It only captures stdout (where "INSERTED" and "UPGRADED" messages are printed).
-LOG_SCAN_OUTPUT_CMD=$(
-gawk -v ip_set_name="$IP_SET_NAME" \
+if ! LOG_SCAN_OUTPUT_CMD=$(
+gawk -v failed_file="$TRACKING_SCAN_CONTEXT/rejected" \
+-v ip_set_name="$IP_SET_NAME" \
 -v tracking_file="$TRACKING_SCAN_SOURCE" \
 -v temp_tracking_file="$TEMP_TRACKING_FILE" \
 -v max_bans="$MAX_BANS" \
@@ -4720,44 +4722,9 @@ BEGIN {
     # Use the variable passed from the shell
     total_ips = total_ips_count
 
-    # --- 🧹 PROACTIVE ROTATION: Prune BEFORE adding new IPs ---
-    # Calculate current ban count and project space needed
-    current_ban_count = length(ban_list)
-
-    # Worst-case estimate: assume all IPs from logs are new additions
-    # (Reality: some are already banned, so this is conservative)
-    projected_total = current_ban_count + total_ips
-
-    # If projected total would exceed max, prune rotatable IPs now
-    if (projected_total > max_bans) {
-        prune_count = projected_total - max_bans
-        print "INFO: Projected ban count (" projected_total ") would exceed MAX_BANS (" max_bans "). Proactively pruning " prune_count " non-permanent entries before adding new IPs." > "/dev/stderr"
-
-        delete_count = 0
-        # Iterate over existing bans and remove oldest rotatable IPs
-        for (ip in ban_list) {
-            if (delete_count >= prune_count) {
-                break
-            }
-
-            # Only delete rotatable (non-permanent) IPs
-            if (ban_list[ip] !~ /do not delete/) {
-                # Save the full ban details before deleting
-                ban_details = ban_list[ip]
-
-                # Remove from ipset immediately
-                system("ipset del \"" ip_set_name "\" \"" ip "\" > /dev/null 2>&1")
-                delete ban_list[ip]
-                delete_count++
-                print "PRUNED: " ban_details > "/dev/stderr"
-            }
-        }
-
-        print "INFO: Pruned " delete_count " IPs. Current ban count: " length(ban_list) " / " max_bans > "/dev/stderr"
-    } else {
-        print "INFO: Current bans: " current_ban_count " / " max_bans " - Space available for " total_ips " potential new IPs." > "/dev/stderr"
-    }
-    # --- END PROACTIVE ROTATION ---
+    # Repeated sources never need a second slot. Preserve all existing
+    # controls, even if the configured ceiling has since been lowered.
+    print "INFO: Tracked bans: " length(ban_list) " / " max_bans > "/dev/stderr"
 }
 
 {
@@ -4777,7 +4744,7 @@ BEGIN {
                 ban_list[ip] = ip " # [" current_date "] " message " (do not delete)"
                 print "UPGRADED existing ban for IP: " ip " -> " message
             } else {
-                print "NOTICE: Permanent ban limit reached. IP " ip " remains in rotatable list."
+                print "NOTICE: Permanent ban limit reached. IP " ip " remains tracked."
             }
         } 
     } else {
@@ -4804,9 +4771,22 @@ BEGIN {
         country = ip in geoip_map ? geoip_map[ip] : "Unknown_Country"
         message = message " (" country ")"
 
-        # IPSET Insertion
-        system("ipset add \"" ip_set_name "\" \"" ip "\" -exist > /dev/null 2>&1")
-        
+        # Never evict to create space. Kernel occupancy can exceed tracker
+        # occupancy, so verify admission before recording a successful ban.
+        if (ip !~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/) {
+            print "invalid-candidate" > failed_file
+            next
+        }
+        if (length(ban_list) >= max_bans) {
+            print ip, "capacity" > failed_file
+            next
+        }
+        if (system("ipset add " ip_set_name " " ip " -exist >/dev/null 2>&1") != 0 ||
+            system("ipset test " ip_set_name " " ip " >/dev/null 2>&1") != 0) {
+            print ip, "add-or-readback" > failed_file
+            next
+        }
+
         print "INSERTED new IP to ipset: " ip " -> " message
 
         # Add to the ban_list array
@@ -4837,43 +4817,6 @@ END {
         printf "Processing bans: %d of %d (100.00%%) - Complete.\n" , total_ips, total_ips > "/dev/stderr"
     }
     
-    # --- 🧹 START: SAFETY NET ROTATION LOGIC ---
-    # NOTE: Primary rotation now happens in BEGIN block (proactive pruning).
-    # This END block rotation serves as a safety net in case the projection
-    # underestimated the number of new unique IPs.
-    prune_count = 0
-    total_current_bans = length(ban_list)
-
-    # 1. Calculate how many IPs must be pruned to fit within MAX_BANS
-    if (total_current_bans > max_bans) {
-        prune_count = total_current_bans - max_bans
-        print "WARNING: Ban count (" total_current_bans ") still exceeds MAX_BANS (" max_bans ") after proactive pruning. Safety net pruning " prune_count " additional non-permanent entries." > "/dev/stderr"
-    }
-
-    # 2. Prune rotatable IPs: delete oldest non-permanent ban(s).
-    if (prune_count > 0) {
-        delete_count = 0
-        # Iterate over all stored IPs
-        for (ip in ban_list) {
-            # Only delete rotatable IPs
-            if (ban_list[ip] !~ /do not delete/) {
-                # Check if we are now allowed to upgrade (either because limit was not hit, OR we just pruned one)
-                if (delete_count < prune_count) {
-                    # Save the full ban details before deleting
-                    ban_details = ban_list[ip]
-
-                    # Remove from the ipset (real-time action)
-                    system("ipset del \"" ip_set_name "\" \"" ip "\" > /dev/null 2>&1")
-                    delete ban_list[ip] # Remove from final list
-                    delete_count++
-                    print "ROTATED: " ban_details > "/dev/stderr"
-                }
-            }
-        }
-    }
-    
-    # --- 🧹 END: ROTATION LOGIC ---
-    
     # 💾 FIXED: WRITE THE UPDATED BAN LIST TO THE TEMPORARY FILE ONCE
     for (i in ban_list) {
         if (ban_list[i] != "") {
@@ -4881,8 +4824,13 @@ END {
         }
     }
     close(temp_tracking_file)
-}' "$TEMP_UNIQUE_IPS" 
-) 
+}' "$TEMP_UNIQUE_IPS"
+); then
+    echo "ERROR: Automatic scan failed. Tracker unchanged. Inspect live additions and $TRACKING_SCAN_CONTEXT before retry." >&2
+    cp -- "$TEMP_UNIQUE_IPS" "$TRACKING_SCAN_CONTEXT/affected" || exit 1
+    tracking_record_failure "$TRACKING_SCAN_CONTEXT" "$TRACKING_SCAN_CONTEXT/affected" automatic-scan kernel-plan-attempted || true
+    exit 1
+fi
 LOG_SCAN_OUTPUT=${LOG_SCAN_OUTPUT_CMD}
 
 # --- 💾 FIXED: ATOMIC FILE REPLACEMENT (Phase 2) ---
@@ -4896,11 +4844,25 @@ if [ -s "$TEMP_TRACKING_FILE" ]; then
         fi
         exit 1
     fi
-    tracking_discard "$TRACKING_SCAN_CONTEXT" || exit 1
-else
-    # The file is not moved, preserving whatever content was left by Phase 1 (even if empty).
-    echo "ERROR: Tracking file update failed. File was empty or not created." >> /dev/stderr
+elif [ -s "$TRACKING_SCAN_SOURCE" ]; then
+    echo "ERROR: Empty automatic tracker candidate. Review $TRACKING_SCAN_CONTEXT before retry." >&2
+    exit 1
 fi
+
+if [ -s "$TRACKING_SCAN_CONTEXT/rejected" ]; then
+    # Keep only the latest small rejection ledger, never a full tracker per
+    # cron run. The original tracker and successful additions are preserved.
+    rejected="$IP_TRACKING_FILE.last-rejected"
+    chmod 600 -- "$TRACKING_SCAN_CONTEXT/rejected" || exit 1
+    mv -fT -- "$TRACKING_SCAN_CONTEXT/rejected" "$rejected" || exit 1
+    tracking_discard "$TRACKING_SCAN_CONTEXT" || exit 1
+    echo "$LOG_SCAN_OUTPUT"
+    warning="Automatic bans incomplete. Review capacity, kernel errors and $rejected before retry. No automatic eviction."
+    echo "ERROR: $warning" >&2
+    logger -p authpriv.err -t csf-ban -- "$warning" || true
+    exit 1
+fi
+tracking_discard "$TRACKING_SCAN_CONTEXT" || exit 1
 # ----------------------------------------
 
 
@@ -4922,6 +4884,12 @@ END_TIME=${END_TIME_CMD}
 
 # 3. FINAL REPORTING (Reflects state after changes in this run)
 report_ban_counts "Post-Run Ban Report" "$NEW_BANS_COUNT" "$END_TIME"
+# Cron discards stdout. Publish only after the automatic scan completed
+# and the tracker transaction succeeded. Never advance on partial failure.
+scan_receipt=$(mktemp "$IP_TRACKING_FILE.last-scan.XXXXXX") || exit 1
+printf '%s %s %s\n' "$START_TIME" "$END_TIME" "$NEW_BANS_COUNT" > "$scan_receipt" || exit 1
+mv -fT -- "$scan_receipt" "$IP_TRACKING_FILE.last-scan" || exit 1
+
 
 echo "Banned IPs recorded in tracking file: $IP_TRACKING_FILE"
 

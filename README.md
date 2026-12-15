@@ -188,7 +188,7 @@ get_nameservers.sh --csv
 - Supports safe ModSecurity `exec` bans through a no-argument CGI adapter
 - Generates abuse evidence reports with WHOIS integration
 - Supports manual whitelist/blacklist management
-- Rotatable ban list with permanent ban threshold
+- Automatic scans retain existing bans under capacity pressure. Repeated sources use no extra slots. On a full set or failed kernel insertion or readback, the scan keeps verified additions, exits nonzero, logs an error and saves the latest rejected candidates next to the tracker in a private file ending in `.last-rejected`. Review the ledger, live membership, tracker, trust policy and memory before retrying or increasing capacity. Allowlist reconciliation and deliberate removals still apply. A successful automatic scan atomically writes `.last-scan` beside the tracker with the start and end epoch seconds and verified new count. Partial failures do not advance this receipt.
 
 #### Setup & Configuration
 
@@ -387,8 +387,8 @@ sudo csf_ban_wp_login_attackers --raw-grep '1.2.3.4'
 Edit these at the top of the script if needed:
 
 - `IP_SET_NAME`: IPSET table name (default: `high_volume_bans`)
-- `MAX_BANS`: Maximum IPs in IPSET (default: 50,000)
-- `MAX_PERMANENT_BANS`: Max permanent bans (default: 5,000)
+- `MAX_BANS`: Maximum IPs in IPSET (default: 250,000)
+- `MAX_PERMANENT_BANS`: Maximum automatic permanent labels (default: 5,000). The threshold does not trigger eviction.
 - `MAX_VIOLATION_COUNT`: Threshold for permanent bans (default: 20 hits)
 - `DEFAULT_LOG_PATHS`: Apache log locations to scan
 
