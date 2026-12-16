@@ -79,6 +79,7 @@ ACTED = {'unblocked', 'not-blocked', 'held', 'refused'}
 QUIET = {'invalid', 'duplicate', 'rate-limited', 'rate-limited-global'}
 SAFE_ENV = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root',
             'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8'}
+WAKE_CHAT_ERROR = 'Set CLAUDEGRAM_WAKE_CHAT to the room ID in the processor service environment'
 WAKE_USER_ERROR = 'Set CLAUDEGRAM_USER_ID to the owner ID in the processor service environment'
 
 # Runs on dc2-5 (CentOS 6, bash 4.1, no Python): ssh ... 'bash -s -- MODE IP COMMENT'.
@@ -239,7 +240,7 @@ class Config:
     jobs_cli: str = '/root/.claude/scripts/jobs/cli.js'
     mail_to: str = 'gserafini@gmail.com'
     mail_from: str = 'WhitelistMyIP.com <root@dc3-1.serafinihosting.com>'
-    wake_chat: str = '-5190961854'
+    wake_chat: str = dataclasses.field(default_factory=lambda: os.environ.get('CLAUDEGRAM_WAKE_CHAT', ''))
     wake_delay: str = '10s'
     wake_user_id: str = dataclasses.field(default_factory=lambda: os.environ.get('CLAUDEGRAM_USER_ID', ''))
     local_name: str = 'dc3-1'
@@ -1040,6 +1041,8 @@ class Processor:
     def send_wake(self, message):
         if not re.fullmatch(r'[1-9][0-9]*', self.cfg.wake_user_id):
             return Result(78, err=WAKE_USER_ERROR)
+        if not re.fullmatch(r'-[1-9][0-9]*', self.cfg.wake_chat):
+            return Result(78, err=WAKE_CHAT_ERROR)
         argv = [self.cfg.node, self.cfg.jobs_cli, 'brb', self.cfg.wake_delay, '--chat', self.cfg.wake_chat, '--', '-']
         return self.mutate(argv, timeout=60, input=message, env={
             'CLAUDEGRAM_USER_ID': self.cfg.wake_user_id,
@@ -1075,7 +1078,7 @@ class Processor:
         if o.get('wake'):
             result = self.send_wake(self.wake_text(o))
             if result.rc != 0:
-                detail = f': {WAKE_USER_ERROR}' if result.err == WAKE_USER_ERROR else ''
+                detail = f': {result.err}' if result.err in (WAKE_USER_ERROR, WAKE_CHAT_ERROR) else ''
                 o['errors'].append(f'ClaudeGram wake failed (exit {result.rc}){detail}')
 
     @staticmethod

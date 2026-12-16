@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 import devnull_guard as g  # noqa: E402
@@ -18,6 +19,9 @@ def read(path):
 
 class Guard(unittest.TestCase):
     def setUp(self):
+        env = mock.patch.dict(os.environ, {'CLAUDEGRAM_USER_ID': '123', 'CLAUDEGRAM_WAKE_CHAT': '-42'})
+        env.start()
+        self.addCleanup(env.stop)
         self.dir = tempfile.mkdtemp(dir='/root/.cache')
         self.path = os.path.join(self.dir, 'null')
         self.log = os.path.join(self.dir, 'guard.log')
@@ -63,6 +67,23 @@ class Guard(unittest.TestCase):
         self.assertIn('brb 5s --chat -1 -- -', read(self.woke + '.args'))
         self.assertEqual(g.main(self.args), 0)  # second run: nothing more to do
         self.assertEqual(read(self.log).count('\n'), 1)
+
+    def test_private_destination_and_actor_are_used_by_cron(self):
+        self.node(mode=0o644)
+        self.assertEqual(g.main(self.args[:-2]), 0)
+        self.assertNull()
+        self.assertIn('brb 5s --chat -42 -- -', read(self.woke + '.args'))
+
+    def test_bad_alert_settings_cannot_skip_repair_or_contact_a_default_room(self):
+        for name, value in [('CLAUDEGRAM_USER_ID', ''), ('CLAUDEGRAM_WAKE_CHAT', 'bad')]:
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: value}):
+                if not os.path.exists(self.path):
+                    self.node()
+                os.chmod(self.path, 0o644)
+                self.assertEqual(g.main(self.args[:-2]), 1)
+                self.assertNull()
+                self.assertFalse(os.path.exists(self.woke))
+                self.assertIn(name, read(self.log))
 
     def test_mv_damage_keeps_the_content_and_restores_the_device(self):
         with open(self.path, 'w') as f:

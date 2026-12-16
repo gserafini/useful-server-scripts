@@ -1,29 +1,30 @@
 #!/usr/bin/python3.12
 """Keep /dev/null a world-writable root character device (1:3), and report any repair.
 
-Why (Dec 16, 2026): a root agent ran `cp -a <file> /dev/null`. cp copied the file's owner
-and mode onto the device, so /dev/null became lightinprison:lightinprison 0644. Every
-other account then failed on `> /dev/null`: shells, cron jobs and monitors (ExamCal's
-monitor reported the site down). `cp -p`, `mv` or `install` onto /dev/null do the same
-or worse (mv replaces the device with a regular file).
+Preserving metadata when copying a file onto /dev/null can revoke write access
+for service users, breaking cron tasks and monitors. Use test -r to check file
+readability. Never copy, move or install a file onto /dev/null.
 
 Each run, in order:
   - correct (character device 1:3, root:root, 0666): do nothing, print nothing
   - the right device with the wrong owner or mode: chown root:root, chmod 0666
   - anything else (a regular file, another device, missing): keep a 0600 copy of a regular
     file's content under --keep-dir, then put a new device node in place atomically
-Every repair is logged with the state it replaced and wakes --wake-chat (Server Ops) through
+Every repair is logged with the state it replaced and wakes the configured room through
 the ClaudeGram jobs CLI. Pause with the --disable-file.
 
 Usage: devnull_guard.py [--path /dev/null] [--log /var/log/devnull-guard.log]
          [--keep-dir /var/lib/devnull-guard] [--disable-file /etc/devnull-guard.disable]
-         [--wake-chat -5190961854] [--wake-cmd 'node .../jobs/cli.js'] [--no-wake]
+         [--wake-chat CHAT_ID] [--wake-cmd 'node .../jobs/cli.js'] [--no-wake]
 
-Installed on dc3-1 as /etc/cron.d/devnull-guard, every minute.
+Run every minute from root cron. Set CLAUDEGRAM_USER_ID and CLAUDEGRAM_WAKE_CHAT
+in the private host environment. An explicit --wake-chat overrides the destination.
+Use --no-wake for repair and logging alone.
 Tests (root; they use throwaway device nodes, never /dev/null): python3.12 tests/test_devnull_guard.py
 """
 import argparse
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -84,7 +85,8 @@ def main(argv=None):
     p.add_argument('--log', default='/var/log/devnull-guard.log')
     p.add_argument('--keep-dir', default='/var/lib/devnull-guard')
     p.add_argument('--disable-file', default='/etc/devnull-guard.disable')
-    p.add_argument('--wake-chat', default='-5190961854')
+    p.add_argument('--wake-chat', default=os.environ.get('CLAUDEGRAM_WAKE_CHAT', ''),
+                   help='Destination room ID (defaults to CLAUDEGRAM_WAKE_CHAT). Set CLAUDEGRAM_USER_ID in cron.')
     p.add_argument('--wake-cmd', default=f'{NODE} {JOBS}')
     p.add_argument('--no-wake', action='store_true')
     a = p.parse_args(argv)
@@ -100,19 +102,28 @@ def main(argv=None):
     with open(a.log, 'a') as log:
         log.write(f'{when} {a.path}: {done}\n')
     if not a.no_wake:
-        text = (f'devnull-guard on dc3-1, {when}: {a.path} {done}. While it was wrong, other accounts got '
-                f'"/dev/null: Permission denied" and their scripts and cron jobs failed. Find the command that '
+        for name, value in [('CLAUDEGRAM_USER_ID', os.environ.get('CLAUDEGRAM_USER_ID', '')),
+                            ('CLAUDEGRAM_WAKE_CHAT', a.wake_chat)]:
+            pattern = r'[1-9][0-9]*' if name == 'CLAUDEGRAM_USER_ID' else r'-[1-9][0-9]*'
+            if not re.fullmatch(pattern, value):
+                with open(a.log, 'a') as log:
+                    log.write(f'{when} wake skipped. Set {name} in the guard cron environment.\n')
+                return 1
+        text = (f'devnull-guard on {os.uname().nodename}, {when}: {a.path} {done}. Other accounts may have seen '
+                f'"/dev/null: Permission denied" in scripts or cron jobs. Find the command that '
                 f'changed it (usually cp -a, cp -p, mv or install onto /dev/null, run as root), check the '
                 f'jobs that ran meanwhile, and stop the cause where it happens. Log: {a.log}.')
         try:
             r = subprocess.run([*shlex.split(a.wake_cmd), 'brb', '5s', '--chat', a.wake_chat, '--', '-'],
                                input=text, capture_output=True, text=True, timeout=60)
-            ok = r.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-        if not ok:
+            failure = '' if r.returncode == 0 else f'CLI exit {r.returncode}'
+            if 'Jobs API auth missing' in r.stderr:
+                failure = 'check CLAUDEGRAM_USER_ID and the local jobs API setup'
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            failure = type(exc).__name__
+        if failure:
             with open(a.log, 'a') as log:
-                log.write(f'{when} wake to {a.wake_chat} failed\n')
+                log.write(f'{when} wake to {a.wake_chat} failed ({failure})\n')
     return 1 if done.startswith('REPAIR FAILED') else 0
 
 
