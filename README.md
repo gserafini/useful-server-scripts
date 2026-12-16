@@ -549,6 +549,19 @@ sudo kill_long_php.sh
 
 ---
 
+#### Private notification settings
+
+For both the null device guard and the WhitelistMyIP processor, configure the verified
+owner's numeric `CLAUDEGRAM_USER_ID` and the negative group ID `CLAUDEGRAM_WAKE_CHAT`
+locally before deployment. Put the settings in the guard's root cron environment
+and the processor's systemd service environment. Keep customer names, host identifiers
+and room IDs out of the public source, examples and test data.
+
+Run `scripts/devnull_guard.py` every minute as root. Use `--no-wake` to repair
+without sending alerts. Check the log for notification errors. Verify with
+`python3.12 tests/test_devnull_guard.py` as root on a filesystem that supports
+temporary device nodes. Never change the live null device to test the repair.
+
 #### WhitelistMyIP.com self-service unblocking (`whitelistmyip_process.py`)
 
 A client whose network our firewall blocked can restore their own access at
