@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `csf_deny_dedupe.py` takes firewall-denial bans out of CSF's small deny list once the large `high_volume_bans` set holds them with one record. The ban never lapses, each run keeps a way back for 30 days, and a failed step puts the old list back. dc3-1 only.
+
 - `wp-cpanel` keeps command-line PHP errors in a private file in the account's home. Before, a failed command run from a site folder wrote into that site's error log and looked like a live website failure. A log chosen with `php -d error_log=...` still wins.
 
 - `csf_ban_wp_login_attackers` can leave shared addresses out of web-word bans. List narrow ranges in `/etc/csf/web_ban_skip.conf` (see `config/web_ban_skip.conf.example`). It is not an allow list: login words still ban, skipped hits are logged in `/var/log/web-ban-skips.log`, and a missing or damaged file changes nothing.

@@ -687,6 +687,16 @@ Contributions are welcome! Please:
 
 **Built with assistance from**: Gemini Advanced (for csf_ban_wp_login_attackers and get_nameservers.sh)
 
+### Room in CSF's deny list (dc3-1)
+
+LFD writes a row to `/etc/csf/csf.deny` for every address it bans, and that list has a
+fixed limit. Nearly all firewall-denial bans are also in the `high_volume_bans` set, which
+has five times the room and drops the visitor earlier. `scripts/csf_deny_dedupe.py` says
+which rows are only duplicates; `--apply` moves them out, and `--undo DIR` puts one run's
+rows back. It never writes the large set or its record. Run it daily.
+
+Test: `python3.12 -m unittest tests/test_csf_deny_dedupe.py` (made-up lists, no firewall).
+
 ### cPanel WP-CLI launcher (dc3-1)
 
 `scripts/wp-cpanel` is the dc3-1 `/usr/local/bin/wp` launcher. It uses cPanel's
