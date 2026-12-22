@@ -1,0 +1,5 @@
+# Copy to /etc/csf/web_ban_skip.conf (root:root, 0644) to use it. Shared addresses that web requests should not get banned,
+# for example a service that sends many people's requests from a few addresses.
+# This is NOT an allow list: refused requests are still refused and logged, and failed logins still ban.
+# One IPv4 range per line, /16 or narrower. If any line is wrong, the whole file is ignored and every ban works as before.
+198.51.100.0/24

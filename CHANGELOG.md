@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `csf_ban_wp_login_attackers` can leave shared addresses out of web-word bans. List narrow ranges in `/etc/csf/web_ban_skip.conf` (see `config/web_ban_skip.conf.example`). It is not an allow list: login words still ban, skipped hits are logged in `/var/log/web-ban-skips.log`, and a missing or damaged file changes nothing.
+
 - Configure alert routing locally for both the null device guard and WhitelistMyIP. Set `CLAUDEGRAM_USER_ID` and `CLAUDEGRAM_WAKE_CHAT` in their host environments before updating. An invalid destination leaves the repair or hold intact and records a configuration error.
 
 - Keep existing bans during automatic scans at capacity. Verify additions in the kernel before counting or tracking them. Report rejected candidates privately and return a failure when protection is incomplete.

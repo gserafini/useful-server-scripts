@@ -424,6 +424,50 @@ ipv4_matches_policy_file() {
 
 # Preserve full input records while splitting them into protected and
 # unprotected outputs according to an exact/CIDR policy inventory.
+# Shared addresses that web words must not get banned (see config/web_ban_skip.conf.example). Not an allow list: the
+# requests are still refused and logged, and login words still ban. Writes the checked ranges to $1. If the file is
+# missing or any line is wrong, $1 is left empty, nothing is skipped and every ban works as before.
+load_web_ban_skip() {
+    local policy_file="$1" file="${WEB_BAN_SKIP_FILE:-/etc/csf/web_ban_skip.conf}"
+    : > "$policy_file"
+    [ -e "$file" ] || return 1
+    if [ -n "$(find -L "$file" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)" ] ||
+        ! gawk '
+            { sub(/#.*/, ""); gsub(/[ \t\r]/, "") }
+            $0 == "" { next }
+            {
+                if ($0 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) { bad = 1; exit }
+                split($0, part, "/"); split(part[1], octet, ".")
+                for (i = 1; i <= 4; i++) if (octet[i] > 255) { bad = 1; exit }
+                if (part[2] < 16 || part[2] > 32) { bad = 1; exit }
+                print; found = 1
+            }
+            END { exit(bad || !found) }' "$file" > "$policy_file"; then
+        : > "$policy_file"
+        echo "WARNING: $file is damaged or not root's alone, so no address is skipped." >&2
+        return 1
+    fi
+}
+
+# Reads "IP<tab>count<tab>description" for one word and passes on what may lead to a ban.
+drop_web_ban_skips() {
+    local word="$1" policy_file="$2" work
+    # Failed logins always count.
+    if [ ! -s "$policy_file" ] || [[ "$word" == *wp-login* || "$word" == *xmlrpc* ]]; then
+        cat
+        return
+    fi
+    work=$(mktemp -d) || { cat; return; }
+    cat > "$work/all"
+    if [ -s "$work/all" ] && filter_ipv4_records_against_policy "$policy_file" "$work/all" "$work/kept" "$work/skipped"; then
+        gawk -F'\t' -v now="$(date '+%Y-%m-%d %H:%M:%S')" '{ print now, $1, $2, $3 }' "$work/skipped" >> "${WEB_BAN_SKIP_LOG:-/var/log/web-ban-skips.log}"
+        cat "$work/kept"
+    else
+        cat "$work/all"
+    fi
+    rm -rf "$work"
+}
+
 filter_ipv4_records_against_policy() {
     local policy_file="$1"
     local input_file="$2"
@@ -4363,6 +4407,7 @@ cleanup_temp_files() {
     [ -n "$TEMP_GEOIP_MAPPING" ] && [ -f "$TEMP_GEOIP_MAPPING" ] && rm -f "$TEMP_GEOIP_MAPPING"
     [ -n "$TEMP_CACHE_EXTRACTION" ] && [ -f "$TEMP_CACHE_EXTRACTION" ] && rm -f "$TEMP_CACHE_EXTRACTION"
     [ -n "$TEMP_LOG_FILE_LIST" ] && [ -f "$TEMP_LOG_FILE_LIST" ] && rm -f "$TEMP_LOG_FILE_LIST"
+    [ -n "$TEMP_WEB_BAN_SKIP" ] && [ -f "$TEMP_WEB_BAN_SKIP" ] && rm -f "$TEMP_WEB_BAN_SKIP"
     [ -n "$TEMP_PROTECTED_POLICY" ] && [ -f "$TEMP_PROTECTED_POLICY" ] && rm -f "$TEMP_PROTECTED_POLICY"
     [ -n "$TEMP_FILTERED_UNIQUE_IPS" ] && [ -f "$TEMP_FILTERED_UNIQUE_IPS" ] && rm -f "$TEMP_FILTERED_UNIQUE_IPS"
     [ -n "$TEMP_PROTECTED_CANDIDATES" ] && [ -f "$TEMP_PROTECTED_CANDIDATES" ] && rm -f "$TEMP_PROTECTED_CANDIDATES"
@@ -4392,6 +4437,8 @@ TEMP_TRACKING_FILE=$(mktemp)
 TEMP_GEOIP_MAPPING=$(mktemp)
 TEMP_CACHE_EXTRACTION=$(mktemp)
 TEMP_LOG_FILE_LIST=$(mktemp)
+TEMP_WEB_BAN_SKIP=$(mktemp)
+load_web_ban_skip "$TEMP_WEB_BAN_SKIP" || true
 
 if ! build_unique_log_file_list "$TEMP_LOG_FILE_LIST"; then
     echo "ERROR: Could not build a unique log-file inventory."
@@ -4429,6 +4476,7 @@ for key in "${!keywords[@]}"; do
         print $2 "\t" $1 "\t" description 
       }
     }' |
+    drop_web_ban_skips "$keyword" "$TEMP_WEB_BAN_SKIP" |
 tee -a "$TEMP_AGGREGATE_FILE"
 done
 
