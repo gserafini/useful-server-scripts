@@ -2,6 +2,18 @@
 <?php
 // cPanel chooses the site's CLI PHP from the current WordPress directory.
 // Keep an explicit `phpXX /usr/local/bin/wp` override and the vendor PHAR intact.
+// PHP's default error_log here is the relative name "error_log", so a failed command run from a site folder used to write
+// into that site's own log and open a live PHP incident. Keep command-line errors in a private file in the account's home.
+// A log chosen by the caller (php -d error_log=/path, or empty for stderr) is left alone.
+if (ini_get('error_log') === 'error_log' && function_exists('posix_getpwuid')) {
+    $wpErrorDir = posix_getpwuid(posix_geteuid())['dir'] . '/.wp-cli';
+    $wpErrorLog = $wpErrorDir . '/php-errors.log';
+    if (is_dir($wpErrorDir) || @mkdir($wpErrorDir, 0700)) {
+        if (@filesize($wpErrorLog) > 5000000) @rename($wpErrorLog, $wpErrorLog . '.1');
+        if (@touch($wpErrorLog) && @chmod($wpErrorLog, 0600)) ini_set('error_log', $wpErrorLog);
+    }
+    unset($wpErrorDir, $wpErrorLog);
+}
 // argv[0] must name the PHAR so `wp cli update` replaces it, not this launcher.
 $argv[0] = $_SERVER['argv'][0] = '/usr/local/lib/wp-cli/wp-cli.phar';
 require $argv[0];

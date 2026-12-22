@@ -701,6 +701,12 @@ arrays name that file so `wp cli update` updates the PHAR without replacing
 the launcher. Explicit PHP invocations continue to work. This does not change
 cPanel's system default or any site's web PHP configuration.
 
+Errors from commands go to `~/.wp-cli/php-errors.log` (mode 0600) of the account
+that runs them, not to `error_log` in the site folder. A failed command prints
+only its exit code, so read that file for the reason. To choose another place,
+use `php -d error_log=/path /usr/local/bin/wp ...`; an empty value prints errors
+to stderr. The file is moved to `.1` when it passes 5 MB.
+
 Before deployment, preserve/hash the installed PHAR, install an identical copy
 at that library path, and test the staged launcher as the account owner with
 `--info` and a read-only plugin-loading command. Only then atomically replace

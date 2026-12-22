@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `wp-cpanel` keeps command-line PHP errors in a private file in the account's home. Before, a failed command run from a site folder wrote into that site's error log and looked like a live website failure. A log chosen with `php -d error_log=...` still wins.
+
 - `csf_ban_wp_login_attackers` can leave shared addresses out of web-word bans. List narrow ranges in `/etc/csf/web_ban_skip.conf` (see `config/web_ban_skip.conf.example`). It is not an allow list: login words still ban, skipped hits are logged in `/var/log/web-ban-skips.log`, and a missing or damaged file changes nothing.
 
 - Configure alert routing locally for both the null device guard and WhitelistMyIP. Set `CLAUDEGRAM_USER_ID` and `CLAUDEGRAM_WAKE_CHAT` in their host environments before updating. An invalid destination leaves the repair or hold intact and records a configuration error.
