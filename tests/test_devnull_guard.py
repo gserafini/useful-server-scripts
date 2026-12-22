@@ -1,8 +1,11 @@
 #!/usr/bin/python3.12
 """devnull_guard tests. Root only. They use throwaway device nodes on a filesystem that allows
-them, never the real /dev/null.  Run: python3.12 tests/test_devnull_guard.py"""
+them, never the real /dev/null, in a mount space of their own.
+Run: unshare -m --propagation private python3.12 tests/test_devnull_guard.py"""
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,9 +36,12 @@ class Guard(unittest.TestCase):
         os.chmod(fake, 0o700)
         self.args = ['--path', self.path, '--log', self.log, '--keep-dir', self.keep,
                      '--disable-file', os.path.join(self.dir, 'off'), '--wake-cmd', fake, '--wake-chat', '-1']
+        self.shield = self.args[:]  # the shield tests; all others look at the repair alone
+        self.args[0:0] = ['--no-shield']
 
     def tearDown(self):
-        import shutil
+        while subprocess.run(['umount', '-l', self.path], capture_output=True).returncode == 0:
+            pass
         shutil.rmtree(self.dir)
 
     def node(self, mode=0o666, uid=0, gid=0, dev=(1, 3)):
@@ -118,6 +124,72 @@ class Guard(unittest.TestCase):
         self.assertEqual(g.main(args), 0)
         self.assertNull()
         self.assertIn('wake to -1 failed', read(self.log))
+
+
+    def run_on(self, *cmd):
+        return subprocess.run(cmd, capture_output=True, text=True).returncode
+
+    def test_shield_stops_every_way_of_replacing_or_changing_the_device(self):
+        self.node()
+        self.assertEqual(g.main(self.shield), 0)
+        self.assertIn('shield', read(self.log))
+        self.assertFalse(os.path.exists(self.woke), 'putting up the shield is no alarm')
+        src = os.path.join(self.dir, 'file')
+        for cmd in (['mv', src, self.path], ['cp', '-a', src, self.path], ['cp', '-p', src, self.path], ['install', '-m', '600', src, self.path],
+                    ['rm', '-f', self.path], ['ln', '-sf', src, self.path], ['chmod', '600', self.path], ['chown', 'nobody', self.path]):
+            with self.subTest(cmd=cmd[:2]):
+                with open(src, 'w') as f:
+                    f.write('content')
+                os.chmod(src, 0o600)
+                self.assertNotEqual(self.run_on(*cmd), 0)
+                self.assertNull()
+                self.assertEqual(read(src), 'content', 'the file must survive the refused command')
+
+    def test_everyone_can_still_use_the_shielded_device(self):
+        open_dir = tempfile.mkdtemp(prefix='.devnull-guard-test.', dir='/home')  # /root is closed to other accounts
+        self.addCleanup(os.rmdir, open_dir)
+        os.chmod(open_dir, 0o711)
+        path = os.path.join(open_dir, 'null')
+        os.mknod(path, stat.S_IFCHR | 0o600, os.makedev(1, 3))
+        self.addCleanup(os.unlink, path)
+        self.addCleanup(subprocess.run, ['umount', '-l', path], capture_output=True)
+        g.main([path if a == self.path else a for a in self.shield])
+        with open('/proc/self/mountinfo') as f:
+            self.assertTrue(any(line.split()[4] == path for line in f))
+        for who in ([], ['runuser', '-u', 'nobody', '--']):
+            self.assertEqual(self.run_on(*who, 'sh', '-c', f'echo x > {path} && echo y >> {path} && test -z "$(cat {path})"'), 0, who)
+
+    def test_shield_is_put_up_once(self):
+        self.node()
+        for _ in range(3):
+            g.main(self.shield)
+        with open('/proc/self/mountinfo') as f:
+            self.assertEqual(sum(line.split()[4] == self.path for line in f), 1)
+        self.assertEqual(read(self.log).count('shield'), 1)
+
+    def test_a_wrong_device_under_the_shield_is_still_repaired(self):
+        self.node(mode=0o600)
+        subprocess.run(['mount', '--bind', self.path, self.path], check=True)
+        subprocess.run(['mount', '-o', 'remount,bind,ro', self.path], check=True)
+        self.assertEqual(g.main(self.shield), 0)
+        self.assertNull()
+        self.assertNotEqual(self.run_on('chmod', '600', self.path), 0)
+
+    def test_a_shield_that_cannot_be_used_is_taken_down_and_reported_once(self):
+        self.node()
+        with mock.patch.object(g, 'usable', return_value=False):
+            g.main(self.shield)
+            g.main(self.shield)
+        with open('/proc/self/mountinfo') as f:
+            self.assertFalse(any(line.split()[4] == self.path for line in f))
+        self.assertNull()
+        self.assertEqual(read(self.log).count('SHIELD FAILED'), 1)
+        self.assertIn('SHIELD FAILED', read(self.woke))
+
+    def test_no_shield_option_leaves_the_device_unmounted(self):
+        self.node()
+        g.main(self.args)
+        self.assertEqual(self.run_on('chmod', '666', self.path), 0)
 
 
 if __name__ == '__main__':
