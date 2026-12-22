@@ -1416,6 +1416,7 @@ terminate_live_sessions_for_ip() {
     if command -v ss >/dev/null 2>&1; then
         ss -K src "$ip" >/dev/null 2>&1 || true
         ss -K dst "$ip" >/dev/null 2>&1 || true
+        ss -tn dst "$ip" 2>/dev/null | awk -v ip="$ip" '/^ESTAB/ { n++ } END { if (n) print "Connections with " ip " still open: " n }'
     fi
 }
 
@@ -2027,26 +2028,49 @@ tracking_record_failure() {
         FILENAME == ARGV[1] { status[$1]=$2; next }
         NF && $1 !~ /^#/ { print FNR "\t" $1 "\t" operation "\t" (($1 in status) ? status[$1] : kernel) "\tpersistence-not-qualified" }
     ' "$context/kernel.tsv" "$input_file" > "$context/failure.tsv" ) || return 1
+    tracking_keep_changes_only "$context" || return 1
     echo "ERROR: Tracker transaction incomplete; per-input receipt retained: $context/failure.tsv. No automatic rollback or retry." >&2
 }
 
+# A failed transaction keeps the lines it wanted to change ("- old", "+ new"), its hashes and its receipts. Two full copies of the
+# list per failure had grown to 12.8 GB in /etc/csf (B276). A strict transaction (--clear) keeps everything.
+tracking_keep_changes_only() {
+    local context="$1" wanted=""
+    [[ -d "$context" && ! -L "$context" && -f "$context/source" && ! -e "$context/strict" ]] || return 0
+    for wanted in "$context/ours" "$context/next" "$context/published" "$context/source"; do [[ -f "$wanted" ]] && break; done
+    ( umask 077; LC_ALL=C awk '
+        part == 1 { old[$0]++; row[++n]=$0; next }
+        old[$0] > 0 { old[$0]--; next }
+        { added[++m]=$0 }
+        END {
+            for (i=n; i>0; i--) if (old[row[i]] > 0) { old[row[i]]--; gone[i]=1 }
+            for (i=1; i<=n; i++) if (i in gone) print "- " row[i]
+            for (i=1; i<=m; i++) print "+ " added[i]
+        }
+    ' part=1 "$context/source" part=2 "$wanted" > "$context/changes" ) || return 1
+    rm -f -- "$context/source" "$context/ours" "$context/next" "$context/theirs" "$context/merged" "$context/published"
+}
+
 # Shared tracker I/O only. Never hold this mutex around CSF, kernel or session work.
+# "tracking_lock queue" takes the other lock: writers publish in turn, so nobody is overtaken while merging. It may be held while the
+# live set is read. Order: queue first, then the I/O mutex.
 tracking_lock() {
-    local lock_file="${IP_TRACKING_FILE}.lock" info path_info
+    local lock_file="${IP_TRACKING_FILE}.lock" fd=6 wait=30 info path_info
+    if [[ "${1:-}" == queue ]]; then lock_file="${IP_TRACKING_FILE}.queue.lock"; fd=5; wait=180; fi
     if [[ -L "$lock_file" || ( -e "$lock_file" && ! -f "$lock_file" ) ]]; then
         echo "ERROR: Tracker lock must be a regular non-symlink file." >&2
         return 1
     fi
     ( umask 077; : >> "$lock_file" ) || return 1
-    exec 6>>"$lock_file" || return 1
-    info=$(stat -Lc '%d:%i:%h:%u:%g:%a' /proc/self/fd/6) || return 1
+    if [[ "$fd" == 5 ]]; then exec 5>>"$lock_file" || return 1; else exec 6>>"$lock_file" || return 1; fi
+    info=$(stat -Lc '%d:%i:%h:%u:%g:%a' "/proc/self/fd/$fd") || return 1
     path_info=$(stat -c '%d:%i:%h:%u:%g:%a' -- "$lock_file") || return 1
     if [[ "$info" != "$path_info" || "$info" != *:1:0:0:600 ]]; then
         echo "ERROR: Tracker lock identity, owner, link count or private mode is unsafe." >&2
         return 1
     fi
-    if ! flock -w 10 6; then
-        echo "ERROR: Tracker I/O lock unavailable; stop without retry." >&2
+    if ! flock -w "$wait" "$fd"; then
+        echo "ERROR: Tracker lock unavailable after $wait seconds: $lock_file. See who holds it: fuser -v $lock_file" >&2
         return 1
     fi
     [[ ! -L "$lock_file" && "$(stat -c '%d:%i:%h:%u:%g:%a' -- "$lock_file")" == "$info" ]] || {
@@ -2088,10 +2112,66 @@ tracking_snapshot() {
     )
 }
 
+# Another writer changed the list after our snapshot. Put only the lines we changed into its list: $context/next = theirs + our changes.
+# Called with the mutex held; releases it before asking the firewall. Addresses both sides changed: an address both added keeps one
+# row (a "do not delete" row wins); one side removed it and the other rewrote it, then the live set decides.
+tracking_merge() {
+    local context="$1" before ip answer
+    before=$(stat -c '%d|%i|%h|%u|%g|%a|%s|%y|%z' -- "$IP_TRACKING_FILE") || return 1
+    [[ "$(stat -c '%h:%u:%g' -- "$IP_TRACKING_FILE")" == '1:0:0' ]] || { echo "ERROR: Tracker owner must be root:root with exactly one link." >&2; return 1; }
+    cp -p -- "$IP_TRACKING_FILE" "$context/theirs" || return 1
+    [[ "$(stat -c '%d|%i|%h|%u|%g|%a|%s|%y|%z' -- "$IP_TRACKING_FILE")" == "$before" ]] || { echo "ERROR: Tracker beforeimage drift while copying; evidence retained: $context" >&2; return 1; }
+    flock -u 6 || return 1
+    [[ -f "$context/ours" ]] || cp -p -- "$context/next" "$context/ours" || return 1
+    : > "$context/live" || return 1
+    tracking_merge_rows "$context" 1 > "$context/conflicts" || return 1
+    while IFS= read -r ip; do
+        if answer=$(ipset test "$IP_SET_NAME" "$ip" 2>&1); then
+            printf '%s\n' "$ip" >> "$context/live" || return 1
+        elif [[ "$answer" != *"NOT in set"* ]]; then
+            echo "ERROR: Two writers changed $ip and the live set cannot be read; evidence retained: $context" >&2
+            return 1
+        fi
+    done < "$context/conflicts"
+    tracking_merge_rows "$context" 2 > "$context/merged" || return 1
+    printf '%s\n' "$before" > "$context/metadata.theirs" || return 1
+    mv -fT -- "$context/merged" "$context/next" || return 1
+    echo "Records changed meanwhile. Merging our lines into the current list." >&2
+}
+
+# Mode 1 prints the addresses the live set must decide, mode 2 the merged list. A row without an address (comment, blank) is its own key.
+tracking_merge_rows() {
+    LC_ALL=C awk -v mode="$2" '
+        function permanent(line) { return tolower(line) ~ /do not delete/ }
+        function put(line) { if (mode == 2) print line }
+        function decide(k, line) { if (mode == 1) print k; else if (k in live) print line }
+        part == 0 { live[$1]=1; next }
+        { k = (NF && $1 !~ /^#/) ? $1 : "#" $0 }
+        part == 1 { base[k] = (k in base) ? base[k] "\n" $0 : $0; next }
+        part == 2 { if (k in ours) ours[k] = ours[k] "\n" $0; else { ours[k]=$0; mine[++m]=k } next }
+        { if (k in theirs) theirs[k] = theirs[k] "\n" $0; else { theirs[k]=$0; row[++n]=k } }
+        END {
+            for (i=1; i<=n; i++) {
+                k=row[i]; b=(k in base); o=(k in ours); t=theirs[k]
+                if ((!o && !b) || (o && (ours[k] == t || (b && ours[k] == base[k])))) put(t)
+                else if (b && base[k] == t) { if (o) put(ours[k]) }
+                else if (!o) decide(k, t)
+                else put((permanent(ours[k]) && !permanent(t)) ? ours[k] : t)
+            }
+            for (i=1; i<=m; i++) {
+                k=mine[i]
+                if (k in theirs) continue
+                if (!(k in base)) put(ours[k])
+                else if (ours[k] != base[k]) decide(k, ours[k])
+            }
+        }
+    ' part=0 "$1/live" part=1 "$1/source" part=2 "$1/ours" part=3 "$1/theirs"
+}
+
 tracking_publish() {
     (
         umask 077
-        local context="$1" suffix metadata current expected digest ignored item identity next_identity
+        local context="$1" suffix metadata current expected digest ignored item identity next_identity image="$1/source" tries=0
         suffix=${context#"${IP_TRACKING_FILE}.txn."}
         if [[ ! "$suffix" =~ ^[A-Za-z0-9]{6}$ || -L "$context" || ! -d "$context" || "$(readlink -e -- "$context")" != "$context" || "$(stat -c '%u:%g:%a' -- "$context")" != '0:0:700' ]]; then
             echo "ERROR: Invalid private tracker context; retain it for review." >&2
@@ -2116,17 +2196,27 @@ tracking_publish() {
             echo "ERROR: Private tracker snapshot hash changed; evidence retained: $context" >&2
             return 1
         fi
-        tracking_lock || return 1
-        if [[ -L "$IP_TRACKING_FILE" || ! -f "$IP_TRACKING_FILE" || "$(readlink -e -- "$IP_TRACKING_FILE")" != "$IP_TRACKING_FILE" ]]; then
-            echo "ERROR: Tracker beforeimage identity changed; evidence retained: $context" >&2
-            return 1
-        fi
-        current=$(stat -c '%d|%i|%h|%u|%g|%a|%s|%y|%z' -- "$IP_TRACKING_FILE") || return 1
-        if [[ "$current" != "$metadata" ]]; then
-            echo "ERROR: Tracker beforeimage drift; no stale replacement or retry; evidence retained: $context" >&2
-            return 1
-        fi
-        if ! chmod --reference="$context/source" "$context/next" || ! chown --reference="$context/source" "$context/next"; then
+        tracking_lock queue || return 1
+        while :; do
+            tracking_lock || return 1
+            if [[ -L "$IP_TRACKING_FILE" || ! -f "$IP_TRACKING_FILE" || "$(readlink -e -- "$IP_TRACKING_FILE")" != "$IP_TRACKING_FILE" ]]; then
+                echo "ERROR: Tracker beforeimage identity changed; evidence retained: $context" >&2
+                return 1
+            fi
+            current=$(stat -c '%d|%i|%h|%u|%g|%a|%s|%y|%z' -- "$IP_TRACKING_FILE") || return 1
+            [[ "$current" != "$metadata" ]] || break
+            tries=$((tries + 1))
+            if [[ -e "$context/strict" || "$tries" -gt 12 ]]; then
+                echo "ERROR: Tracker beforeimage drift; no stale replacement; evidence retained: $context" >&2
+                return 1
+            fi
+            tracking_merge "$context" || return 1
+            image="$context/theirs"
+            IFS= read -r metadata < "$context/metadata.theirs" || return 1
+            IFS='|' read -r original_device ignored <<< "$metadata"
+            read -r expected ignored < <(sha256sum -- "$image")
+        done
+        if ! chmod --reference="$image" "$context/next" || ! chown --reference="$image" "$context/next"; then
             echo "ERROR: Cannot preserve tracker owner/group/mode; evidence retained: $context" >&2
             return 1
         fi
@@ -2169,7 +2259,8 @@ tracking_discard() {
         echo "ERROR: Refusing to discard an unverified tracker context." >&2
         return 1
     fi
-    rm -f -- "$context/source" "$context/metadata" "$context/sha" "$context/next" "$context/affected" "$context/kernel.tsv" "$context/existing" "$context/stats" "$context/restore" "$context/restore.stdout" "$context/restore.stderr" "$context/native-calls" "$context/cleanup.tsv" "$context/published" "$context/after.sha" "$context/after.meta" "$context/commit" || return 1
+    rm -f -- "$context/source" "$context/metadata" "$context/sha" "$context/next" "$context/affected" "$context/kernel.tsv" "$context/existing" "$context/stats" "$context/restore" "$context/restore.stdout" "$context/restore.stderr" "$context/native-calls" "$context/cleanup.tsv" "$context/published" "$context/after.sha" "$context/after.meta" "$context/commit" \
+        "$context/ours" "$context/theirs" "$context/merged" "$context/live" "$context/conflicts" "$context/metadata.theirs" "$context/changes" "$context/strict" || return 1
     rmdir -- "$context"
 }
 
@@ -2263,6 +2354,7 @@ perform_blacklist() {
         printf '%s\tadd-command-succeeded\n' "$ip" >> "$tracking_context/kernel.tsv"
     else
         echo "ERROR: Failed to add $ip to ipset. Check ipset utility and permissions."
+        tracking_discard "$tracking_context" || true
         return 1
     fi
 
@@ -2354,13 +2446,13 @@ blacklist_cleanup_ip() {
 }
 
 execute_blacklist_batch() {
-    local stage="$1" message="$2" context ip status country timestamp restore_status=0 failed=0 cleanup_start verified=0 cleanup_exit
+    local stage="$1" message="$2" context ip status country timestamp restore_status=0 failed=0 refused=0 cleanup_start verified=0 cleanup_exit
     local -A existing=()
     ensure_setup
     ensure_live_ipset_capacity || return 1
     build_protected_ipv4_file "$stage/policy" || return 1
     filter_ipv4_records_against_policy "$stage/policy" "$stage/unique" "$stage/eligible" "$stage/protected" || return 1
-    while IFS= read -r ip; do printf '%s\tprotected\n' "$ip" >> "$stage/results"; failed=1; done < "$stage/protected"
+    while IFS= read -r ip; do printf '%s\tprotected\n' "$ip" >> "$stage/results"; refused=1; done < "$stage/protected"
     [[ -s "$stage/eligible" ]] || return 1
     context=$(tracking_snapshot) || return 1
     printf '%s\n' "$context" > "$stage/context" || return 1
@@ -2447,10 +2539,15 @@ execute_blacklist_batch() {
         fi
     done < "$stage/eligible"
     if [[ "$failed" -ne 0 ]]; then
-        echo "Error: Batch has protected/native/readback failures; retained context: $context. No automatic retry or rollback." >&2
+        tracking_keep_changes_only "$context" || true
+        echo "Error: Batch has native/readback failures; retained context: $context. No automatic retry or rollback." >&2
         return 1
     fi
     tracking_discard "$context" || return 1
+    if [[ "$refused" -ne 0 ]]; then
+        echo "Error: Protected addresses in this batch were not banned (see the input lines above). All others are live and recorded." >&2
+        return 1
+    fi
 }
 
 # Existing CLI spelling, now a genuine batch transaction rather than a per-IP loop.
@@ -2792,6 +2889,8 @@ perform_clear() {
     local tracking_context
     tracking_context=$(tracking_snapshot) || exit 1
     : > "$tracking_context/next" || exit 1
+    # Everything goes, so a ban added meanwhile must stop this, not be merged into it.
+    : > "$tracking_context/strict" || exit 1
 
     echo "Proceeding with full IPSET flush and tracking file clear..."
     
@@ -4885,7 +4984,7 @@ LOG_SCAN_OUTPUT=${LOG_SCAN_OUTPUT_CMD}
 # This check prevents replacement with a zero-byte file if no bans (old or new) exist.
 if [ -s "$TEMP_TRACKING_FILE" ]; then
     if ! cp -- "$TEMP_TRACKING_FILE" "$TRACKING_SCAN_CONTEXT/next" || ! tracking_publish "$TRACKING_SCAN_CONTEXT"; then
-        if cat -- "$TRACKING_SCAN_CONTEXT/source" "$TEMP_UNIQUE_IPS" > "$TRACKING_SCAN_CONTEXT/affected"; then
+        if cp -- "$TEMP_UNIQUE_IPS" "$TRACKING_SCAN_CONTEXT/affected"; then
             tracking_record_failure "$TRACKING_SCAN_CONTEXT" "$TRACKING_SCAN_CONTEXT/affected" automatic-scan kernel-plan-attempted || true
         else
             echo "ERROR: Cannot enumerate automatic-scan failure inputs; retain context: $TRACKING_SCAN_CONTEXT" >&2

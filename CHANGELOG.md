@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `csf_ban_wp_login_attackers`: writers that work at the same moment no longer lose ban records. When the list changed after a command took its copy, the command now puts only its own changed lines into the current list. Writers publish in turn. An address that one side removed and the other rewrote follows the live set. `--clear` still stops instead of merging. A failed command keeps the lines it wanted to change (`changes`), not two full copies of the list. A refused address or a protected one in a batch leaves no folder. In a rehearsal with 114,000 records and 19 writers at once the old tool lost 637 records, the new one none.
+
 - `scripts/wp-network-cron/cli.py` runs the scheduled tasks of every site of a WordPress network that has `DISABLE_WP_CRON` on. It reads what is due from the database and runs one site at a time through WP-CLI, outside the website's PHP pool. It can hold named tasks, start with a few sites, block and log all mail during a catch-up, and `check` exits 1 when a site falls behind.
 
 - `csf_deny_dedupe.py` takes firewall-denial bans out of CSF's small deny list once the large `high_volume_bans` set holds them with one record. The ban never lapses, each run keeps a way back for 30 days, and a failed step puts the old list back. dc3-1 only.
