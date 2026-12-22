@@ -557,9 +557,12 @@ locally before deployment. Put the settings in the guard's root cron environment
 and the processor's systemd service environment. Keep customer names, host identifiers
 and room IDs out of the public source, examples and test data.
 
-Run `scripts/devnull_guard.py` every minute as root. Use `--no-wake` to repair
-without sending alerts. Check the log for notification errors. Verify with
-`python3.12 tests/test_devnull_guard.py` as root on a filesystem that supports
+Run `scripts/devnull_guard.py` every minute as root. It repairs `/dev/null` and keeps
+it mounted onto itself read-only, so reading and writing work but `mv`, `cp -a`, `rm`,
+`chmod` and `chown` onto it fail. `touch /dev/null` fails too. To take the mount down,
+create `/etc/devnull-guard.disable`, then run `umount -l /dev/null`. Use `--no-shield`
+to repair only, and `--no-wake` to repair without sending alerts. Check the log for notification errors. Verify with
+`unshare -m --propagation private python3.12 tests/test_devnull_guard.py` as root on a filesystem that supports
 temporary device nodes. Never change the live null device to test the repair.
 
 #### WhitelistMyIP.com self-service unblocking (`whitelistmyip_process.py`)
