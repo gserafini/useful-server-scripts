@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `scripts/wp-network-cron/cli.py` runs the scheduled tasks of every site of a WordPress network that has `DISABLE_WP_CRON` on. It reads what is due from the database and runs one site at a time through WP-CLI, outside the website's PHP pool. It can hold named tasks, start with a few sites, block and log all mail during a catch-up, and `check` exits 1 when a site falls behind.
+
 - `csf_deny_dedupe.py` takes firewall-denial bans out of CSF's small deny list once the large `high_volume_bans` set holds them with one record. The ban never lapses, each run keeps a way back for 30 days, and a failed step puts the old list back. dc3-1 only.
 
 - `wp-cpanel` keeps command-line PHP errors in a private file in the account's home. Before, a failed command run from a site folder wrote into that site's error log and looked like a live website failure. A log chosen with `php -d error_log=...` still wins.

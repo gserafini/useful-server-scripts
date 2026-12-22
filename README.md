@@ -697,6 +697,20 @@ rows back. It never writes the large set or its record. Run it daily.
 
 Test: `python3.12 -m unittest tests/test_csf_deny_dedupe.py` (made-up lists, no firewall).
 
+### Scheduled tasks for a WordPress network (`scripts/wp-network-cron`)
+
+With `DISABLE_WP_CRON` on, every site of a network needs an outside trigger. A request to one site's `wp-cron.php` runs only that
+site. `cli.py` runs them all, as the account that owns the site, from one line in `/etc/cron.d`:
+
+```
+*/10 * * * * ACCOUNT /usr/bin/python3.12 -I /usr/local/useful-server-scripts/scripts/wp-network-cron/cli.py --path /home/ACCOUNT/public_html run
+```
+
+- `list` shows what is due per site and changes nothing. `check` exits 1 when a site's tasks are more than 90 minutes late or keep failing.
+- Settings are in `~/.wp-network-cron/config.json`: `hold` (tasks that never run), `only` (a few sites, for a staged start), `min_gap`
+  (minutes between two runs of a site, default 45) and `fast` (another gap for one site). The log `run.log` is in the same folder.
+- After a long pause, run `run --stop-mail` first. It does the overdue work, and blocks and logs every mail.
+
 ### cPanel WP-CLI launcher (dc3-1)
 
 `scripts/wp-cpanel` is the dc3-1 `/usr/local/bin/wp` launcher. It uses cPanel's
