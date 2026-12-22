@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `scripts/wp-network-cron/cli.py` runs WordPress with umask 022. It had passed on its own private umask, so files that plugins wrote during scheduled tasks could not be read by the web server (403).
+
 - `devnull_guard.py` now prevents the damage it used to repair. It mounts `/dev/null` onto itself read-only: reading and writing work as before, but `mv`, `cp -a`, `install`, `rm`, `chmod` and `chown` onto it fail, for root too, and the file being moved survives. Skip with `--no-shield`. Take it down with `umount -l /dev/null` after creating `/etc/devnull-guard.disable`.
 
 - `csf_ban_wp_login_attackers`: writers that work at the same moment no longer lose ban records. When the list changed after a command took its copy, the command now puts only its own changed lines into the current list. Writers publish in turn. An address that one side removed and the other rewrote follows the live set. `--clear` still stops instead of merging. A failed command keeps the lines it wanted to change (`changes`), not two full copies of the list. A refused address or a protected one in a batch leaves no folder. In a rehearsal with 114,000 records and 19 writers at once the old tool lost 637 records, the new one none.

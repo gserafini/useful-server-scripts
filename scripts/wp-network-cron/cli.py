@@ -74,7 +74,8 @@ class Site:
 
     def wp(self, args, extra=(), timeout=60):
         cmd = [self.php, '-d', 'display_errors=stderr', '-d', f'error_log={self.home}/php-errors.log', *extra, self.a.wp, f'--path={self.a.path}', '--no-color', *args]
-        return subprocess.run(cmd, capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=timeout, cwd=self.a.path)
+        # The tool's own files are private (umask 077 in main), but the web server must be able to read what plugins write.
+        return subprocess.run(cmd, capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=timeout, cwd=self.a.path, umask=0o022)
 
     def query(self, sql):
         r = self.wp(['db', 'query', sql, '--skip-column-names', '--batch', '--raw'])

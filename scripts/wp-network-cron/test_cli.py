@@ -1,3 +1,6 @@
+import argparse
+import os
+import tempfile
 import unittest
 import cli as c
 
@@ -27,6 +30,20 @@ class T(unittest.TestCase):
     def test_parse(self):
         done, guard = c.parse("Executed the cron event 'a_b' in 0.12s.\nGUARD {\"what\": \"mail stopped\"}\nSuccess: Executed a total of 1 cron event.")
         self.assertEqual((done, guard), ([('a_b', '0.12')], [{'what': 'mail stopped'}]))
+
+    def test_files_made_by_wordpress_are_public_while_the_tool_stays_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, '.htaccess'), 'w').close()
+            with open(os.path.join(d, 'wp'), 'w') as h:
+                h.write('<?php touch("made"); mkdir("made-dir");')
+            before = os.umask(0o077)
+            try:
+                r = c.Site(argparse.Namespace(path=d, php='/usr/local/bin/php', wp='wp'), d).wp(['cron'])
+                own = os.umask(0o077)
+            finally:
+                os.umask(before)
+            mode = lambda n: oct(os.stat(os.path.join(d, n)).st_mode & 0o777)
+            self.assertEqual((r.returncode, mode('made'), mode('made-dir'), oct(own)), (0, '0o644', '0o755', '0o77'))
 
 
 if __name__ == '__main__':
