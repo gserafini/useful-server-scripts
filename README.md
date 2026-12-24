@@ -369,7 +369,7 @@ sudo csf_ban_wp_login_attackers --raw-grep '1.2.3.4'
 | `--blacklist-file FILE|- [MSG]` | Preflight a file/stdin list, normalize the tracker once, bulk-add eligible IPs and itemize every input |
 | `--unblacklist IP [MSG]` | Remove an exact IP from `high_volume_bans` and its tracking file without adding it to `csf.allow` or changing independent CSF deny policy |
 | `--check-ip IP` | Report exact live ipset, tracking, CSF deny, parent `/24`, and CSF allow coverage without mutation |
-| `--promote-cidr CIDR [MSG]` | Atomically replace covered CSF child bans with a canonical IPv4 `/24`; refuses unsafe capacity changes and rolls back on failure |
+| `--promote-cidr CIDR [MSG]` | Atomically replace covered CSF child bans with a canonical IPv4 `/24`; refuses unsafe capacity changes and rolls back on failure. Waits up to 30 seconds for another CSF policy change (`CSF_PROMOTE_LOCK_WAIT`) |
 | `--migrate-lfd-distributed` | Preserve recent LFD `LF_DISTATTACK` blocks in `high_volume_bans`, then atomically remove only their evictable exact-IP CSF entries |
 | `--whitelist IP [MSG]` | Remove IP from bans and add to CSF allow list (alias: `--unblock`) |
 | `--clear` | Flush all bans from IPSET and tracking file (DANGEROUS) |

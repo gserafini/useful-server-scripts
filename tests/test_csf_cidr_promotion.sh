@@ -213,4 +213,23 @@ grep -q '^csf -r$' "$EVENT_LOG" || fail "rollback did not rebuild CSF from the r
 printf '%s\n' "$rollback_output" | grep -q 'restored the original CSF deny policy' ||
     fail "rollback did not report restoration"
 
+# A policy change that is only just finishing must delay a promotion, not refuse it.
+hold_lock() { ( exec 7>"$CSF_PROMOTE_LOCK_FILE"; flock 7; : > "$sandbox/held"; sleep "$1" ) & }
+wait_held() { for _ in $(seq 1 50); do [ -e "$sandbox/held" ] && return 0; sleep 0.1; done; fail "the test lock was never taken"; }
+printf '198.51.100.9 # ordinary entry\n' > "$CSF_DENY_FILE"
+: > "$LIVE_SET"
+rm -f "$sandbox/held"; hold_lock 1; wait_held
+CSF_PROMOTE_LOCK_WAIT=10 perform_promote_cidr "203.0.113.0/24" "after a short wait" > "$sandbox/wait.out" 2>&1 ||
+    fail "promotion did not wait for a short lock: $(cat "$sandbox/wait.out")"
+grep -q '^203\.0\.113\.0/24 ' "$CSF_DENY_FILE" || fail "promotion after the wait did not reach the policy"
+wait
+cp "$CSF_DENY_FILE" "$sandbox/before.deny"
+rm -f "$sandbox/held"; hold_lock 3; wait_held
+if CSF_PROMOTE_LOCK_WAIT=1 perform_promote_cidr "192.0.2.0/24" "lock never frees" > "$sandbox/busy.out" 2>&1; then
+    fail "promotion ran without the lock"
+fi
+grep -q 'nothing was changed. Run the same command again' "$sandbox/busy.out" || fail "busy message does not name the remedy"
+cmp -s "$sandbox/before.deny" "$CSF_DENY_FILE" || fail "a refused promotion changed the policy"
+wait
+
 echo "PASS: atomic CSF CIDR promotion preserves coverage, capacity, and rollback"

@@ -102,6 +102,7 @@ CSF_TEMPIP_FILE="/var/lib/csf/csf.tempip"
 CSF_BIN="/usr/sbin/csf"
 CSF_CHAIN_DENY_SET="chain_DENY"
 CSF_PROMOTE_LOCK_FILE="/var/lock/csf-cidr-promotion.lock"
+CSF_PROMOTE_LOCK_WAIT="${CSF_PROMOTE_LOCK_WAIT:-30}" # Seconds to wait for another CSF policy change
 LFD_LOG_FILE="/var/log/lfd.log"
 LFD_MIGRATE_TAIL_LINES=5000
 CSF_POST_FILE="/etc/csf/csfpost.sh" # Path to custom firewall rules
@@ -779,8 +780,8 @@ perform_promote_cidr() {
         echo "ERROR: Cannot open CIDR promotion lock $CSF_PROMOTE_LOCK_FILE."
         return 1
     }
-    if ! flock -n 9; then
-        echo "ERROR: Another CIDR promotion is already running."
+    if ! flock -w "${CSF_PROMOTE_LOCK_WAIT:-30}" 9; then
+        echo "ERROR: Another CSF policy change is still running after ${CSF_PROMOTE_LOCK_WAIT:-30} seconds; nothing was changed. Run the same command again."
         return 1
     fi
 
@@ -1155,8 +1156,8 @@ perform_migrate_lfd_distributed() {
         echo "ERROR: Cannot open CSF policy lock $CSF_PROMOTE_LOCK_FILE."
         return 1
     }
-    if ! flock -n 9; then
-        echo "ERROR: Another atomic CSF policy transaction is already running."
+    if ! flock -w "${CSF_PROMOTE_LOCK_WAIT:-30}" 9; then
+        echo "ERROR: Another CSF policy change is still running after ${CSF_PROMOTE_LOCK_WAIT:-30} seconds; nothing was changed. Run the same command again."
         return 1
     fi
     exec 8<>"$CSF_DENY_FILE" || {
