@@ -216,16 +216,20 @@ printf '%s\n' "$rollback_output" | grep -q 'restored the original CSF deny polic
 # A policy change that is only just finishing must delay a promotion, not refuse it.
 hold_lock() { ( exec 7>"$CSF_PROMOTE_LOCK_FILE"; flock 7; : > "$sandbox/held"; sleep "$1" ) & }
 wait_held() { for _ in $(seq 1 50); do [ -e "$sandbox/held" ] && return 0; sleep 0.1; done; fail "the test lock was never taken"; }
-printf '198.51.100.9 # ordinary entry\n' > "$CSF_DENY_FILE"
+# One covered child: under this test's "set -u", bash 4.1 calls an empty array unbound. The tool runs without it.
+printf '203.0.113.10 # child\n198.51.100.9 # ordinary entry\n' > "$CSF_DENY_FILE"
 : > "$LIVE_SET"
 rm -f "$sandbox/held"; hold_lock 1; wait_held
-CSF_PROMOTE_LOCK_WAIT=10 perform_promote_cidr "203.0.113.0/24" "after a short wait" > "$sandbox/wait.out" 2>&1 ||
+CSF_PROMOTE_LOCK_WAIT=10
+if ! perform_promote_cidr "203.0.113.0/24" "after a short wait" > "$sandbox/wait.out" 2>&1; then
     fail "promotion did not wait for a short lock: $(cat "$sandbox/wait.out")"
+fi
 grep -q '^203\.0\.113\.0/24 ' "$CSF_DENY_FILE" || fail "promotion after the wait did not reach the policy"
 wait
 cp "$CSF_DENY_FILE" "$sandbox/before.deny"
 rm -f "$sandbox/held"; hold_lock 3; wait_held
-if CSF_PROMOTE_LOCK_WAIT=1 perform_promote_cidr "192.0.2.0/24" "lock never frees" > "$sandbox/busy.out" 2>&1; then
+CSF_PROMOTE_LOCK_WAIT=1
+if perform_promote_cidr "192.0.2.0/24" "lock never frees" > "$sandbox/busy.out" 2>&1; then
     fail "promotion ran without the lock"
 fi
 grep -q 'nothing was changed. Run the same command again' "$sandbox/busy.out" || fail "busy message does not name the remedy"
