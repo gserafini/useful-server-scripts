@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `csf_ban_wp_login_attackers --migrate-lfd-distributed`: check pending work in one pass over the live set, tracker and `csf.deny` before taking the CSF policy locks or copying the tracker. When every recent `LF_DISTATTACK` source is already live, tracked and out of `csf.deny`, the minute job returns in under a second without holding `/var/lock/csf-cidr-promotion.lock` or rewriting the tracker. Also filters protected addresses in one `gawk` pass instead of one process per address.
+
 - `scripts/wp-network-cron/cli.py` runs WordPress with umask 022. It had passed on its own private umask, so files that plugins wrote during scheduled tasks could not be read by the web server (403).
 
 - `devnull_guard.py` now prevents the damage it used to repair. It mounts `/dev/null` onto itself read-only: reading and writing work as before, but `mv`, `cp -a`, `install`, `rm`, `chmod` and `chown` onto it fail, for root too, and the file being moved survives. Skip with `--no-shield`. Take it down with `umount -l /dev/null` after creating `/etc/devnull-guard.disable`.

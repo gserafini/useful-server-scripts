@@ -90,6 +90,11 @@ ipset() {
     esac
 
     case "$1" in
+        save)
+            printf 'create %s hash:ip\n' "$2"
+            awk '{ print "add " name " " $1 }' name="$2" "$set_file"
+            return 0
+            ;;
         add)
             grep -Fqx "$3" "$set_file" 2>/dev/null || printf '%s\n' "$3" >> "$set_file"
             return 0
@@ -251,9 +256,22 @@ printf '%s\n' "$migration_output" | grep -q 'removed 3 evictable CSF entries' ||
 
 tracking_before=$(sha256sum "$IP_TRACKING_FILE" | awk '{print $1}')
 policy_before=$(sha256sum "$CSF_DENY_FILE" | awk '{print $1}')
-perform_migrate_lfd_distributed >/dev/null
+: > "$EVENT_LOG"
+(
+    exec 9>>"$CSF_PROMOTE_LOCK_FILE"
+    flock -x 9
+    sleep 3
+) &
+lock_holder_pid=$!
+sleep 0.2
+settled_output=$(CSF_PROMOTE_LOCK_WAIT=1 perform_migrate_lfd_distributed)
+kill "$lock_holder_pid" 2>/dev/null || true
+wait "$lock_holder_pid" 2>/dev/null || true
 [ "$tracking_before" = "$(sha256sum "$IP_TRACKING_FILE" | awk '{print $1}')" ] || fail "second migration duplicated tracking entries"
 [ "$policy_before" = "$(sha256sum "$CSF_DENY_FILE" | awk '{print $1}')" ] || fail "second migration changed an idempotent policy"
+! grep -Eq '^ipset (add|del|test) ' "$EVENT_LOG" || fail "settled no-op migration mutated or per-IP probed ipset"
+printf '%s\n' "$settled_output" | grep -q 'removed 0 evictable CSF entries' ||
+    fail "settled no-op migration did not report zero removals"
 
 cat > "$CSF_DENY_FILE" <<'EOF'
 203.0.113.10 # distributed auth block

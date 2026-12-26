@@ -1,5 +1,5 @@
 # Test-only extracted file I/O primitives; caller supplies its private tracker.
-for fixture_function in tracking_initialize tracking_record_failure tracking_lock tracking_snapshot tracking_publish tracking_discard; do
+for fixture_function in tracking_initialize tracking_record_failure tracking_keep_changes_only tracking_lock tracking_snapshot tracking_publish tracking_discard; do
     eval "$(sed -n "/^${fixture_function}() {/,/^}/p" "${SCRIPT:-$script}")"
 done
 unset fixture_function

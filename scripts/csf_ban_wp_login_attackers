@@ -1103,8 +1103,15 @@ perform_migrate_lfd_distributed() {
     local protected_skipped_count=0
     local tracked_added=0
     local removed_count=0
+    local raw_candidate_file=""
+    local live_set_file=""
+    local work_file=""
+    local untracked_file=""
+    local have_live_snapshot=0
+    local tracking_source_check="/dev/null"
     local -a candidates=()
     local -a filtered_candidates=()
+    local -a work_ips=()
     local -a removable_ips=()
 
     if [ ! -f "$CSF_DENY_FILE" ] || [ ! -f "$CSF_CONF_FILE" ]; then
@@ -1135,24 +1142,156 @@ perform_migrate_lfd_distributed() {
         echo "ERROR: Could not build the protected IPv4 inventory before LF_DISTATTACK migration."
         return 1
     fi
-    for ip in "${candidates[@]}"; do
-        if ipv4_matches_policy_file "$ip" "$protected_ip_file"; then
-            protected_skipped_count=$((protected_skipped_count + 1))
-            continue
-        fi
-        filtered_candidates+=("$ip")
-        filtered_candidate_count=$((filtered_candidate_count + 1))
-    done
-    rm -f "$protected_ip_file"
+    raw_candidate_file=$(mktemp "${TMPDIR:-/tmp}/lfd-migrate-raw.XXXXXX") || {
+        rm -f "$protected_ip_file"
+        echo "ERROR: Could not create the raw LF_DISTATTACK candidate file."
+        return 1
+    }
+    candidate_file=$(mktemp "${TMPDIR:-/tmp}/lfd-migrate-filtered.XXXXXX") || {
+        rm -f "$protected_ip_file" "$raw_candidate_file"
+        echo "ERROR: Could not create an LF_DISTATTACK candidate file."
+        return 1
+    }
+    printf '%s\n' "${candidates[@]}" > "$raw_candidate_file" || {
+        rm -f "$protected_ip_file" "$raw_candidate_file" "$candidate_file"
+        echo "ERROR: Could not write raw LF_DISTATTACK candidates."
+        return 1
+    }
+    if ! gawk '
+        function valid_ipv4(ip, parts, count, i) {
+            count = split(ip, parts, ".")
+            if (count != 4) return 0
+            for (i = 1; i <= 4; i++) {
+                if (parts[i] !~ /^[0-9]+$/ || parts[i] < 0 || parts[i] > 255) return 0
+            }
+            return 1
+        }
+        function ipv4_number(ip, parts) {
+            split(ip, parts, ".")
+            return parts[1] * 16777216 + parts[2] * 65536 + parts[3] * 256 + parts[4]
+        }
+        NR == FNR {
+            entry = $1
+            if (entry == "") next
+            if (entry ~ /^[0-9.]+\/[0-9]+$/) {
+                split(entry, cidr, "/")
+                prefix = cidr[2] + 0
+                if (valid_ipv4(cidr[1]) && prefix >= 0 && prefix <= 32) {
+                    cidr_count++
+                    cidr_block[cidr_count] = 2 ^ (32 - prefix)
+                    cidr_net[cidr_count] = int(ipv4_number(cidr[1]) / cidr_block[cidr_count])
+                }
+            } else {
+                exact[entry] = 1
+            }
+            next
+        }
+        {
+            target = $1
+            if (target in exact) next
+            if (cidr_count > 0 && valid_ipv4(target)) {
+                tnum = ipv4_number(target)
+                matched = 0
+                for (i = 1; i <= cidr_count; i++) {
+                    if (int(tnum / cidr_block[i]) == cidr_net[i]) {
+                        matched = 1
+                        break
+                    }
+                }
+                if (matched) next
+            }
+            print target
+        }
+    ' "$protected_ip_file" "$raw_candidate_file" > "$candidate_file"; then
+        rm -f "$protected_ip_file" "$raw_candidate_file" "$candidate_file"
+        echo "ERROR: Could not filter protected LF_DISTATTACK sources."
+        return 1
+    fi
+    rm -f "$protected_ip_file" "$raw_candidate_file"
     protected_ip_file=""
+    raw_candidate_file=""
+
+    if [ -s "$candidate_file" ]; then
+        mapfile -t filtered_candidates < "$candidate_file"
+    fi
+    filtered_candidate_count="${#filtered_candidates[@]}"
+    protected_skipped_count=$(( ${#candidates[@]} - filtered_candidate_count ))
 
     if [ "$filtered_candidate_count" -eq 0 ]; then
+        rm -f "$candidate_file"
         echo "LF_DISTATTACK migration: skipped $protected_skipped_count protected source(s); no unprotected sources require migration."
         return 0
     fi
     candidates=("${filtered_candidates[@]}")
 
-    exec 9>"$CSF_PROMOTE_LOCK_FILE" || {
+    live_set_file=$(mktemp "${TMPDIR:-/tmp}/lfd-migrate-live.XXXXXX") || {
+        rm -f "$candidate_file"
+        echo "ERROR: Could not create an LF_DISTATTACK live-set snapshot."
+        return 1
+    }
+    work_file=$(mktemp "${TMPDIR:-/tmp}/lfd-migrate-work.XXXXXX") || {
+        rm -f "$candidate_file" "$live_set_file"
+        echo "ERROR: Could not create an LF_DISTATTACK work file."
+        return 1
+    }
+    if ipset save "$IP_SET_NAME" > "$live_set_file" 2>/dev/null && [ -s "$live_set_file" ]; then
+        have_live_snapshot=1
+    else
+        : > "$live_set_file"
+        have_live_snapshot=0
+    fi
+    if [ -r "$IP_TRACKING_FILE" ]; then
+        tracking_source_check="$IP_TRACKING_FILE"
+    fi
+    if ! LC_ALL=C awk -v have_live="$have_live_snapshot" '
+        part == 1 {
+            if ($1 == "add" && NF >= 3) live[$3] = 1
+            next
+        }
+        part == 2 {
+            if (NF >= 1) tracked[$1] = 1
+            next
+        }
+        part == 3 {
+            if (NF >= 1 && $1 !~ /^#/) {
+                if (tolower($0) ~ /do not delete/) prot[$1] = 1
+                else in_deny[$1] = 1
+            }
+            next
+        }
+        {
+            ip = $1
+            if (have_live == 0 || !(ip in live) || !(ip in tracked) || ((ip in in_deny) && !(ip in prot))) {
+                print ip
+            }
+        }
+    ' part=1 "$live_set_file" part=2 "$tracking_source_check" part=3 "$CSF_DENY_FILE" part=4 "$candidate_file" > "$work_file"; then
+        rm -f "$candidate_file" "$live_set_file" "$work_file"
+        echo "ERROR: Could not evaluate pending LF_DISTATTACK work."
+        return 1
+    fi
+    rm -f "$live_set_file"
+    live_set_file=""
+
+    if [ "$have_live_snapshot" -eq 1 ] && [ ! -s "$work_file" ]; then
+        deny_limit=$(get_csf_deny_limit)
+        final_count=$(count_active_csf_deny_entries)
+        headroom=$((deny_limit - final_count))
+        rm -f "$candidate_file" "$work_file"
+        echo "LF_DISTATTACK migration: migrated ${#candidates[@]} unique LF_DISTATTACK sources; added 0 tracking entries; removed 0 evictable CSF entries; $headroom CSF slots remain."
+        return 0
+    fi
+
+    if [ -s "$work_file" ]; then
+        mapfile -t work_ips < "$work_file"
+    else
+        work_ips=("${candidates[@]}")
+    fi
+    rm -f "$candidate_file" "$work_file"
+    candidate_file=""
+    work_file=""
+
+    exec 9>>"$CSF_PROMOTE_LOCK_FILE" || {
         echo "ERROR: Cannot open CSF policy lock $CSF_PROMOTE_LOCK_FILE."
         return 1
     }
@@ -1201,17 +1340,73 @@ perform_migrate_lfd_distributed() {
         echo "ERROR: Could not create an LF_DISTATTACK removal file."
         return 1
     }
+    untracked_file=$(mktemp "${CSF_DENY_FILE}.lfd-untracked.XXXXXX") || {
+        rm -f "$candidate_file" "$removable_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        echo "ERROR: Could not create an LF_DISTATTACK tracking diff file."
+        return 1
+    }
 
     local tracking_context
-    tracking_context=$(tracking_snapshot) || return 1
-    cp -- "$tracking_context/source" "$tracking_context/next" || return 1
+    if ! tracking_context=$(tracking_snapshot) || ! cp -- "$tracking_context/source" "$tracking_context/next"; then
+        rm -f "$candidate_file" "$removable_file" "$untracked_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        return 1
+    fi
 
-    printf '%s\n' "${candidates[@]}" > "$candidate_file" || return 1
-    cp -- "$candidate_file" "$tracking_context/affected" || return 1
+    printf '%s\n' "${work_ips[@]}" > "$candidate_file" || {
+        rm -f "$candidate_file" "$removable_file" "$untracked_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        return 1
+    }
+    cp -- "$candidate_file" "$tracking_context/affected" || {
+        rm -f "$candidate_file" "$removable_file" "$untracked_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        return 1
+    }
+
+    if ! LC_ALL=C awk '
+        NR == FNR { tracked[$1] = 1; next }
+        !($1 in tracked) { print $1 }
+    ' "$tracking_context/next" "$candidate_file" > "$untracked_file"; then
+        rm -f "$candidate_file" "$removable_file" "$untracked_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        echo "ERROR: Could not compare LF_DISTATTACK sources with tracking."
+        return 1
+    fi
+
+    if ! LC_ALL=C awk '
+        NR == FNR {
+            if (NF >= 1 && $1 !~ /^#/) {
+                if (tolower($0) ~ /do not delete/) prot[$1] = 1
+                else in_deny[$1] = 1
+            }
+            next
+        }
+        ($1 in in_deny) && !($1 in prot) { print $1 }
+    ' "$CSF_DENY_FILE" "$candidate_file" > "$removable_file"; then
+        rm -f "$candidate_file" "$removable_file" "$untracked_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        echo "ERROR: Could not evaluate removable CSF deny entries."
+        return 1
+    fi
+
     timestamp=$(date "+%Y-%m-%d %H:%M:%S")
-    for ip in "${candidates[@]}"; do
+    for ip in "${work_ips[@]}"; do
         if ! validate_ip "$ip"; then
-            rm -f "$candidate_file" "$removable_file"
+            rm -f "$candidate_file" "$removable_file" "$untracked_file"
             [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
             flock -u 8 >/dev/null 2>&1 || true
             flock -u 9 >/dev/null 2>&1 || true
@@ -1221,7 +1416,7 @@ perform_migrate_lfd_distributed() {
 
         if ! ipset add "$IP_SET_NAME" "$ip" -exist ||
             ! ipset test "$IP_SET_NAME" "$ip" >/dev/null 2>&1; then
-            rm -f "$candidate_file" "$removable_file"
+            rm -f "$candidate_file" "$removable_file" "$untracked_file"
             [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
             flock -u 8 >/dev/null 2>&1 || true
             flock -u 9 >/dev/null 2>&1 || true
@@ -1232,9 +1427,9 @@ perform_migrate_lfd_distributed() {
         fi
 
         printf '%s\tlive-verified\n' "$ip" >> "$tracking_context/kernel.tsv"
-        if ! LC_ALL=C awk -v target="$ip" '$1 == target { found=1; exit } END { exit !found }' "$tracking_context/next"; then
+        if grep -Fqx "$ip" "$untracked_file"; then
             if ! printf '%s # [%s] Migrated LFD distributed-auth block\n' "$ip" "$timestamp" >> "$tracking_context/next"; then
-                rm -f "$candidate_file" "$removable_file"
+                rm -f "$candidate_file" "$removable_file" "$untracked_file"
                 [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
                 flock -u 8 >/dev/null 2>&1 || true
                 flock -u 9 >/dev/null 2>&1 || true
@@ -1243,23 +1438,25 @@ perform_migrate_lfd_distributed() {
             fi
             tracked_added=$((tracked_added + 1))
         fi
-
-        if LC_ALL=C awk -v target="$ip" '
-            $1 == target && tolower($0) ~ /do not delete/ { found=1; exit }
-            END { exit !found }
-        ' "$CSF_DENY_FILE"; then
-            continue
-        fi
-        if LC_ALL=C awk -v target="$ip" '$1 == target { found=1; exit } END { exit !found }' "$CSF_DENY_FILE"; then
-            printf '%s\n' "$ip" >> "$removable_file"
-        fi
     done
+    rm -f "$untracked_file"
+    untracked_file=""
 
     if ! tracking_publish "$tracking_context"; then
         tracking_record_failure "$tracking_context" "$tracking_context/affected" lfd-migration not-attempted || true
+        rm -f "$candidate_file" "$removable_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
         return 1
     fi
-    tracking_discard "$tracking_context" || return 1
+    tracking_discard "$tracking_context" || {
+        rm -f "$candidate_file" "$removable_file"
+        [ "$has_tempip" -eq 0 ] || flock -u 7 >/dev/null 2>&1 || true
+        flock -u 8 >/dev/null 2>&1 || true
+        flock -u 9 >/dev/null 2>&1 || true
+        return 1
+    }
 
     if [ -s "$removable_file" ]; then
         mapfile -t removable_ips < "$removable_file"
@@ -1373,7 +1570,7 @@ perform_migrate_lfd_distributed() {
         fi
     done
 
-    for ip in "${candidates[@]}"; do
+    for ip in "${work_ips[@]}"; do
         if ! ipset test "$IP_SET_NAME" "$ip" >/dev/null 2>&1; then
             rm -f "$candidate_file" "$removable_file"
             rollback_lfd_distributed_migration "$backup_file" "$tempip_backup_file"
