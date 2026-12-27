@@ -7,8 +7,12 @@ ranges to /etc/csf/crawler-networks.conf, which /etc/csf/csf.ignore includes. cs
 application firewall still refuses every bad request. It only stops the automatic bans.
 
   crawler_ban_ignore.py                       show what would change (changes nothing)
-  crawler_ban_ignore.py --apply               write the file and restart lfd, only when the ranges changed
+  crawler_ban_ignore.py --apply               write the file when the ranges changed
+  crawler_ban_ignore.py --apply --restart-lfd  also restart lfd now, for the first setup
   crawler_ban_ignore.py --apply --also root@host:22022    the same list on a second server, over SSH
+
+The ban tool reads the file at every run, lfd when it starts. CSF restarts lfd every night, so a daily run needs no
+restart: each one makes lfd report every file in /tmp again, and more than ten at once switch its folder watch off.
 
 Nothing is written when a list cannot be fetched, holds a range that is not public or is too wide, or when more than
 a third of today's ranges would vanish (--force accepts that after you have read the lists).
@@ -101,13 +105,14 @@ def write(path, text):
 
 REMOTE = f'''set -e; f={LIST}; t=$(mktemp /etc/csf/.crawler-networks.XXXXXX); cat > $t; chmod 644 $t
 grep -qE "^Include +$f *$" {IGNORE} || {{ rm -f $t; echo "{IGNORE} does not include $f"; exit 2; }}
-if cmp -s $t $f; then rm -f $t; echo unchanged; else mv -f $t $f; /usr/sbin/csf --lfd restart > /dev/null 2>&1; echo written; fi'''
+if cmp -s $t $f; then rm -f $t; echo unchanged; else mv -f $t $f; echo written; fi'''
 
 
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--apply', action='store_true')
     a.add_argument('--force', action='store_true')
+    a.add_argument('--restart-lfd', action='store_true')
     a.add_argument('--also', action='append', default=[], metavar='USER@HOST[:PORT]')
     o = a.parse_args(argv)
     try:
@@ -126,12 +131,15 @@ def main(argv=None):
         return 2
     if text != old:
         write(LIST, text)
+        print(f'{LIST} written')
+    if o.restart_lfd:
         subprocess.run(['/usr/sbin/csf', '--lfd', 'restart'], check=True, stdout=subprocess.DEVNULL)
-        print(f'{LIST} written, lfd restarted')
+        print('lfd restarted')
     failed = 0
     for target in o.also:
         host, _, port = target.partition(':')
-        r = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-p', port or '22', host, REMOTE],
+        r = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-p', port or '22', host,
+                            REMOTE + ('; /usr/sbin/csf --lfd restart > /dev/null 2>&1' if o.restart_lfd else '')],
                            input=text, text=True, capture_output=True)
         print(f'{host}: {(r.stdout.strip() or r.stderr.strip())[:200]}')
         failed |= r.returncode != 0

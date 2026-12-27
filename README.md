@@ -710,7 +710,7 @@ Set it up once, then run it daily (`--also root@host:port` keeps a second server
 
     touch /etc/csf/crawler-networks.conf
     echo "Include /etc/csf/crawler-networks.conf" >> /etc/csf/csf.ignore
-    crawler_ban_ignore.py --apply
+    crawler_ban_ignore.py --apply --restart-lfd    # the daily run leaves out --restart-lfd
 
 Test: `python3.12 tests/test_crawler_ban_ignore.py` (made-up lists, no firewall).
 

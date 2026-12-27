@@ -41,12 +41,12 @@ class Apply(unittest.TestCase):
     def include(self):
         open(self.ignore, 'w').write(f'192.0.2.1\nInclude {self.list}\n')
 
-    def test_writes_once_and_restarts_lfd_only_on_a_change(self):
+    def test_writes_the_file_and_restarts_lfd_only_when_asked(self):
         self.include()
         self.assertEqual(c.main([]), 0); self.assertFalse(os.path.exists(self.list))
-        self.assertEqual(c.main(['--apply']), 0); self.assertEqual(self.run_.call_count, 1)
+        self.assertEqual(c.main(['--apply']), 0); self.run_.assert_not_called()
         self.assertEqual(os.stat(self.list).st_mode & 0o777, 0o644)
-        self.assertEqual(c.main(['--apply']), 0); self.assertEqual(self.run_.call_count, 1)
+        self.assertEqual(c.main(['--apply', '--restart-lfd']), 0); self.assertEqual(self.run_.call_count, 1)
 
     def test_changes_nothing_without_the_include_or_when_a_list_fails(self):
         open(self.ignore, 'w').write('192.0.2.1\n')
