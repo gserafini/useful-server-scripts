@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.12
 """Keep real search and AI crawlers out of the automatic bans of lfd and csf_ban_wp_login_attackers.
 
-Google, Bing and OpenAI publish the addresses of their crawlers. A crawler that follows a bad link can look like an
+Google, Bing, OpenAI, Apple, DuckDuckGo and Perplexity publish the addresses of their crawlers. A crawler that follows a bad link can look like an
 attacker for one request, and a ban then hides our sites from that search engine. This tool writes the published
 ranges to /etc/csf/crawler-networks.conf, which /etc/csf/csf.ignore includes. csf.ignore is not an allow list: the web
 application firewall still refuses every bad request. It only stops the automatic bans.
@@ -12,7 +12,8 @@ application firewall still refuses every bad request. It only stops the automati
 
 Nothing is written when a list cannot be fetched, holds a range that is not public or is too wide, or when more than
 a third of today's ranges would vanish (--force accepts that after you have read the lists).
-Left out on purpose: lists of fetchers that any user can drive (ChatGPT-User, Google's user-triggered-fetchers).
+Left out on purpose: lists of fetchers that any user can drive (ChatGPT-User, Perplexity-User, Google's
+user-triggered-fetchers).
 Exit codes: 0 fine, 1 stopped with nothing changed, 2 wrong usage or csf.ignore does not include the file.
 """
 import argparse, ipaddress, json, os, subprocess, sys, tempfile, urllib.request
@@ -26,6 +27,9 @@ FEEDS = {
     'Bingbot': 'https://www.bing.com/toolbox/bingbot.json',
     'GPTBot': 'https://openai.com/gptbot.json',
     'OAI-SearchBot': 'https://openai.com/searchbot.json',
+    'Applebot': 'https://search.developer.apple.com/applebot.json',
+    'DuckDuckBot': 'https://duckduckgo.com/duckduckbot.json',
+    'PerplexityBot': 'https://www.perplexity.ai/perplexitybot.json',
 }
 WIDEST = {4: 20, 6: 40}
 

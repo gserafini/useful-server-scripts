@@ -703,7 +703,7 @@ Test: `python3.12 -m unittest tests/test_csf_deny_dedupe.py` (made-up lists, no 
 ### Search crawlers and automatic bans
 
 A real crawler that follows a bad link looks like an attacker for one request, and a ban then hides your sites from
-that search engine. `scripts/crawler_ban_ignore.py` writes the ranges that Google, Bing and OpenAI publish to
+that search engine. `scripts/crawler_ban_ignore.py` writes the ranges that Google, Bing, OpenAI, Apple, DuckDuckGo and Perplexity publish to
 `/etc/csf/crawler-networks.conf`. LFD and `csf_ban_wp_login_attackers` read them through `csf.ignore`, so they stop
 banning those addresses, and the ban tool lifts bans it already has. Requests that break a rule are still refused.
 Set it up once, then run it daily (`--also root@host:port` keeps a second server the same):

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `crawler_ban_ignore.py` keeps the published crawlers of Google, Bing and OpenAI out of the automatic bans. It writes their ranges to `/etc/csf/crawler-networks.conf`, which `csf.ignore` includes. Not an allow list: bad requests are still refused. `csf_ban_wp_login_attackers` lifts existing bans on those addresses at its next run, and its policy check now takes one lookup per range size instead of one per range (61 seconds down to 3 with 190,000 bans on an old server).
+- `crawler_ban_ignore.py` keeps the published crawlers of Google, Bing, OpenAI, Apple, DuckDuckGo and Perplexity out of the automatic bans. It writes their ranges to `/etc/csf/crawler-networks.conf`, which `csf.ignore` includes. Not an allow list: bad requests are still refused. `csf_ban_wp_login_attackers` lifts existing bans on those addresses at its next run, and its policy check now takes one lookup per range size instead of one per range (61 seconds down to 3 with 190,000 bans on an old server).
 
 - `csf_ban_wp_login_attackers --migrate-lfd-distributed`: check pending work in one pass over the live set, tracker and `csf.deny` before taking the CSF policy locks or copying the tracker. When every recent `LF_DISTATTACK` source is already live, tracked and out of `csf.deny`, the minute job returns in under a second without holding `/var/lock/csf-cidr-promotion.lock` or rewriting the tracker. Also filters protected addresses in one `gawk` pass instead of one process per address.
 
