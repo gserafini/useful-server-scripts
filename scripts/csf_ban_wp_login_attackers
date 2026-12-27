@@ -499,18 +499,18 @@ filter_ipv4_records_against_policy() {
                 split(entry, cidr, "/")
                 prefix = cidr[2] + 0
                 if (valid_ipv4(cidr[1]) && prefix >= 0 && prefix <= 32) {
-                    cidr_count++
-                    cidr_base[cidr_count] = ipv4_number(cidr[1])
-                    cidr_block[cidr_count] = 2 ^ (32 - prefix)
+                    # Keyed by size and block, so a long policy costs one lookup per size, not one per range.
+                    block_size[prefix] = 2 ^ (32 - prefix)
+                    blocks[prefix, int(ipv4_number(cidr[1]) / block_size[prefix])] = 1
                 }
             }
         }
-        function is_protected(ip, number, i) {
+        function is_protected(ip, number, prefix) {
             if (ip in exact) return 1
             if (!valid_ipv4(ip)) return 0
             number = ipv4_number(ip)
-            for (i = 1; i <= cidr_count; i++) {
-                if (int(number / cidr_block[i]) == int(cidr_base[i] / cidr_block[i])) return 1
+            for (prefix in block_size) {
+                if ((prefix, int(number / block_size[prefix])) in blocks) return 1
             }
             return 0
         }
