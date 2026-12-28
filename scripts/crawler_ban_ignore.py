@@ -18,6 +18,8 @@ Nothing is written when a list cannot be fetched, holds a range that is not publ
 a third of today's ranges would vanish (--force accepts that after you have read the lists).
 Left out on purpose: lists of fetchers that any user can drive (ChatGPT-User, Perplexity-User, Google's
 user-triggered-fetchers).
+Meta publishes no crawler list, so its own networks are listed here by hand. Facebook and Instagram fetch the picture
+of every post we publish from them. While they were banned, posts failed with "Only photo or video can be accepted".
 Exit codes: 0 fine, 1 stopped with nothing changed, 2 wrong usage or csf.ignore does not include the file.
 """
 import argparse, ipaddress, json, os, subprocess, sys, tempfile, urllib.request
@@ -36,6 +38,14 @@ FEEDS = {
     'PerplexityBot': 'https://www.perplexity.ai/perplexitybot.json',
 }
 WIDEST = {4: 20, 6: 40}
+# Meta's own networks (AS32934), registered to Meta Platforms, Inc. or Meta Platforms Ireland Limited at ARIN and RIPE,
+# checked 2026-12-28. Meta does not rent addresses to others. To check again: whois ADDRESS, and
+# whois -h whois.radb.net -- '-i origin AS32934'
+FIXED = {
+    'Meta: link previews and the pictures of Facebook and Instagram posts': [
+        '31.13.24.0/21', '31.13.64.0/18', '57.141.0.0/19', '57.141.32.0/22', '66.220.144.0/20', '69.63.176.0/20',
+        '69.171.224.0/19', '173.252.64.0/18', '2a03:2880::/32'],
+}
 
 
 class Stop(Exception):
@@ -63,6 +73,12 @@ def networks(name, raw):
         if not n.is_global:
             raise Stop(f'{name}: {n} is not a public range')
     return [n for v in (4, 6) for n in ipaddress.collapse_addresses(x for x in nets if x.version == v)]
+
+
+def collect(get):
+    """Every published list, checked, and the fixed ones."""
+    lists = {name: networks(name, get(url)) for name, url in FEEDS.items()}
+    return lists | {name: [ipaddress.ip_network(n) for n in nets] for name, nets in FIXED.items()}
 
 
 def render(lists):
@@ -116,14 +132,14 @@ def main(argv=None):
     a.add_argument('--also', action='append', default=[], metavar='USER@HOST[:PORT]')
     o = a.parse_args(argv)
     try:
-        text = render({name: networks(name, fetch(url)) for name, url in FEEDS.items()})
+        text = render(collect(fetch))
         old = read(LIST)
         check_change(old, text, o.force)
     except (Stop, OSError) as e:
         print(f'STOP, nothing changed: {e}', file=sys.stderr)
         return 1
     new, had = ranges(text), ranges(old)
-    print(f'{len(new)} ranges from {len(FEEDS)} published lists: {len(new - had)} new, {len(had - new)} gone')
+    print(f'{len(new)} ranges from {len(FEEDS)} published lists and Meta: {len(new - had)} new, {len(had - new)} gone')
     if not o.apply:
         return 0
     if not included(read(IGNORE)):

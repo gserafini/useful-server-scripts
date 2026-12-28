@@ -712,6 +712,9 @@ Set it up once, then run it daily (`--also root@host:port` keeps a second server
     echo "Include /etc/csf/crawler-networks.conf" >> /etc/csf/csf.ignore
     crawler_ban_ignore.py --apply --restart-lfd    # the daily run leaves out --restart-lfd
 
+Meta publishes no list, so its own networks are in the script. Facebook and Instagram fetch the picture of every post
+from there: a ban makes posts fail with "Only photo or video can be accepted as media type".
+
 Test: `python3.12 tests/test_crawler_ban_ignore.py` (made-up lists, no firewall).
 
 ### Scheduled tasks for a WordPress network (`scripts/wp-network-cron`)

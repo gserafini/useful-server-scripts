@@ -29,6 +29,16 @@ class Lists(unittest.TestCase):
         c.check_change('', new, False)
 
 
+    def test_meta_is_always_listed_and_its_picture_fetchers_are_covered(self):
+        import ipaddress
+        text = c.render(c.collect(lambda url: feed('66.249.64.0/27')))
+        nets = [ipaddress.ip_network(r) for r in c.ranges(text)]
+        for fetcher in ('173.252.70.50', '57.141.18.48', '69.63.184.23', '69.171.230.1', '31.13.103.5', '66.220.149.1'):
+            self.assertTrue(any(ipaddress.ip_address(fetcher) in n for n in nets), fetcher)
+        self.assertFalse(any(ipaddress.ip_address('173.252.63.255') in n for n in nets))
+        self.assertTrue(all(n.is_global for n in nets))
+
+
 class Apply(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
