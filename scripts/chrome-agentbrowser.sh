@@ -19,12 +19,16 @@
 # Non-root callers get plain Chrome, which already runs sandboxed.
 set -euo pipefail
 
+# Restrict just this new process tree. Sandbox and profile handling stay in this wrapper.
+script=$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")
+batch="${script%/*}/agent-batch"
+
 CHROME="${CHROME_AGENTBROWSER_EXEC:-/opt/google/chrome/chrome}"
 BROWSER_USER=agentbrowser
 BROWSER_HOME=/var/lib/agentbrowser
 
 if [ "$(id -u)" -ne 0 ]; then
-    exec "$CHROME" "$@"
+    exec "$batch" "$CHROME" "$@"
 fi
 
 hand_over_profile() {
@@ -59,6 +63,6 @@ for name in DBUS_SESSION_BUS_ADDRESS TZ FONTCONFIG_PATH; do
     fi
 done
 
-exec /usr/bin/setpriv --reuid="$BROWSER_USER" --regid="$BROWSER_USER" --init-groups \
+exec "$batch" /usr/bin/setpriv --reuid="$BROWSER_USER" --regid="$BROWSER_USER" --init-groups \
     --inh-caps=-all --no-new-privs \
     /usr/bin/env -i "${env_args[@]}" "$CHROME" "${args[@]}"

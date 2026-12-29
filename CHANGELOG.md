@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shared Chrome and Playwright MCP launchers now use the same eight logical CPUs for new jobs on a large Linux host. Offline jobs can join them with `agent-batch`.
+
 - `crawler_ban_ignore.py` also keeps Meta's networks out of the automatic bans. Bans there stopped Facebook and Instagram from fetching the pictures of posts.
 - `crawler_ban_ignore.py` keeps the published crawlers of Google, Bing, OpenAI, Apple, DuckDuckGo and Perplexity out of the automatic bans. It writes their ranges to `/etc/csf/crawler-networks.conf`, which `csf.ignore` includes. Not an allow list: bad requests are still refused. `csf_ban_wp_login_attackers` lifts existing bans on those addresses at its next run, and its policy check now takes one lookup per range size instead of one per range (61 seconds down to 3 with 190,000 bans on an old server).
 

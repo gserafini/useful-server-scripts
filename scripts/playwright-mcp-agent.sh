@@ -12,6 +12,10 @@
 # webspace URL rather than file:// paths under /root.
 set -euo pipefail
 
+# Restrict just this new process tree. Sandbox and profile handling stay in this wrapper.
+script=$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")
+batch="${script%/*}/agent-batch"
+
 MCP_CLI=/opt/node/global/lib/node_modules/@playwright/mcp/cli.js
 NODE=/opt/node/24/bin/node
 SAFE_PATH=/opt/node/24/bin:/usr/bin:/bin
@@ -19,7 +23,7 @@ SAFE_PATH=/opt/node/24/bin:/usr/bin:/bin
 # Playwright MCP derives a fixed /tmp/pw-<hash> path for its browser socket, so callers that
 # share /tmp collide (EACCES). Each identity gets a private TMPDIR instead.
 if [ "$(id -u)" -eq 0 ]; then
-  exec /usr/bin/setpriv --reuid=agentbrowser --regid=agentbrowser --init-groups \
+  exec "$batch" /usr/bin/setpriv --reuid=agentbrowser --regid=agentbrowser --init-groups \
     --inh-caps=-all --no-new-privs \
     /usr/bin/env -i HOME=/var/lib/agentbrowser TMPDIR=/var/lib/agentbrowser/tmp \
     PATH="$SAFE_PATH" LANG=C.UTF-8 \
@@ -32,5 +36,5 @@ fi
 CALLER_HOME="${HOME:-/tmp}"
 CALLER_TMP="$CALLER_HOME/.cache/playwright-mcp/tmp"
 mkdir -p -m 700 "$CALLER_TMP"
-exec /usr/bin/env -i HOME="$CALLER_HOME" TMPDIR="$CALLER_TMP" PATH="$SAFE_PATH" LANG=C.UTF-8 \
+exec "$batch" /usr/bin/env -i HOME="$CALLER_HOME" TMPDIR="$CALLER_TMP" PATH="$SAFE_PATH" LANG=C.UTF-8 \
   "$NODE" "$MCP_CLI" --headless --isolated --browser chrome --sandbox "$@"

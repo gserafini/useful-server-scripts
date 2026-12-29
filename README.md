@@ -511,6 +511,24 @@ fix_permissions /home/user/public_html
 
 ### Other Utility Scripts
 
+#### CPU limits for background work
+
+The shared Chrome and Playwright MCP launchers run through `agent-batch`. To put a whole
+build or offline video job on the same CPUs, use `agent-batch COMMAND [ARG ...]`, for example
+`agent-batch npm run build`. This requires Linux and Python 3 with affinity support.
+The helper must be installed beside both launcher scripts. Use the normal installer for the CLI symlink.
+
+Ordinary children inherit the same affinity. On an unrestricted host with more than eight
+logical CPUs the set is 0–7, including the low IDs used by software graphics workers. A caller
+restricted to eight or fewer keeps its existing set. Larger restrictions use their overlap
+with 0–7, or their first eight IDs if disjoint. A program can change its own affinity.
+This limits parallel CPU use, not the number of queued threads or the system load average.
+It neither reserves cores nor affects existing work.
+
+Run `python3 -B tests/test_agent_batch.py` and both browser wrapper tests. On a graphics host,
+verify actual browser, renderer and GPU thread masks during a sandboxed WebGL draw. The
+parent process alone can miss a worker that independently selects other CPUs.
+
 #### commit_htaccess_files.sh
 
 Auto-commits modified `.htaccess` files across all cPanel accounts to SVN, then fixes ownership.

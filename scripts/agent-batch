@@ -1,0 +1,34 @@
+#!/usr/bin/python3 -IS
+"""Launch one background job and its ordinary descendants in a shared CPU set."""
+import os
+import sys
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help'):
+        print('Usage: agent-batch COMMAND [ARG ...]\n'
+              'Share CPUs 0-7 for offline rendering, QA or builds on a large Linux host.\n'
+              'Preserves narrower caller limits. No reservations, no change to running jobs.')
+        return 0 if argv else 64
+
+    allowed = os.sched_getaffinity(0)
+    # Chrome GPU workers select the low IDs themselves. A high lane would
+    # put those workers outside the process tree budget (I439).
+    # Always use the same eight logical processors for unrestricted callers.
+    # Never widen a caller's own taskset or cgroup. Small / disjoint sets
+    # can occur on another host or in an already constrained CI environment.
+    if len(allowed) > 8:
+        shared = allowed.intersection(range(8))
+        os.sched_setaffinity(0, shared or sorted(allowed)[:8])
+
+    # Keep the original PID, signals, status, process group and browser pipe FDs.
+    os.execvp(argv[0], argv)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except OSError as exc:
+        print('agent-batch: {}. Check the parent CPU set and command path.'.format(
+            exc.strerror), file=sys.stderr)
+        sys.exit(127 if exc.errno == 2 else 126)
