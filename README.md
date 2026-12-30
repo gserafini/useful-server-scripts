@@ -514,7 +514,7 @@ fix_permissions /home/user/public_html
 #### CPU limits for background work
 
 The shared Chrome and Playwright MCP launchers run through `agent-batch`. To put a whole
-build or offline video job on the same CPUs, use `agent-batch COMMAND [ARG ...]`, for example
+build or offline video job on eight CPUs, use `agent-batch COMMAND [ARG ...]`, for example
 `agent-batch npm run build`. This requires Linux and Python 3 with affinity support.
 The helper must be installed beside both launcher scripts. Use the normal installer for the CLI symlink.
 

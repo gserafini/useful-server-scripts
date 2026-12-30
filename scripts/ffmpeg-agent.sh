@@ -2,8 +2,9 @@
 # ffmpeg for background work started by root: contact sheets, film encodes, audio mixes.
 #
 # ffmpeg opens threads for every CPU it is allowed to use, so a few at once can take most of
-# the server. A root caller therefore runs through agent-batch, on eight CPUs. Any other account, such as a website that converts an upload, runs the
-# program directly and keeps every CPU. Arguments, pipes, signals and exit status are untouched.
+# the server. A root caller therefore runs through agent-batch, on eight CPUs. Any other
+# account, such as a website that converts an upload, runs the program directly and keeps
+# every CPU. Arguments, pipes, signals and exit status are untouched.
 #
 # Install: put the real program at /usr/local/libexec/ffmpeg and point /usr/local/bin/ffmpeg here.
 # Update:  replace /usr/local/libexec/ffmpeg only.
