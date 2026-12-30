@@ -525,6 +525,12 @@ with 0–7, or their first eight IDs if disjoint. A program can change its own a
 This limits parallel CPU use, not the number of queued threads or the system load average.
 It neither reserves cores nor affects existing work.
 
+`ffmpeg-agent.sh` gives plain `ffmpeg` commands the same limit when root starts them. ffmpeg opens
+threads for every CPU it may use, so a few contact sheets or encodes at once can fill a server. Other
+accounts, such as a website converting an upload, keep every CPU. To install it, move the real program
+to `/usr/local/libexec/ffmpeg` and point `/usr/local/bin/ffmpeg` at the script. Later updates replace
+only the libexec file. To undo it, run `mv -f /usr/local/libexec/ffmpeg /usr/local/bin/ffmpeg`.
+
 Run `python3 -B tests/test_agent_batch.py` and both browser wrapper tests. On a graphics host,
 verify actual browser, renderer and GPU thread masks during a sandboxed WebGL draw. The
 parent process alone can miss a worker that independently selects other CPUs.

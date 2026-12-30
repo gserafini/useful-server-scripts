@@ -11,6 +11,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 BATCH = SCRIPTS / 'agent-batch'
 BROWSER = SCRIPTS / 'chrome-agentbrowser.sh'
 MCP = SCRIPTS / 'playwright-mcp-agent.sh'
+FFMPEG = SCRIPTS / 'ffmpeg-agent.sh'
 REPORT = 'import os,json,sys;print(json.dumps([sorted(os.sched_getaffinity(0)),sys.argv[1:]]))'
 ALLOWED = os.sched_getaffinity(0)
 
@@ -54,6 +55,38 @@ class BatchTests(unittest.TestCase):
             src = name.read_text()
             self.assertIn('/agent-batch', src)
             self.assertEqual(src.count('"$batch"'), 2)
+
+    def ffmpeg_cpus(self, prefix=()):
+        """CPUs and arguments a stand-in ffmpeg sees behind the wrapper."""
+        cmd = [*prefix, '/usr/bin/env', 'FFMPEG_AGENT_EXEC=/usr/bin/python3', str(FFMPEG)]
+        out = subprocess.check_output([*cmd, '-IS', '-c', REPORT, 'two words', '*', ''], stderr=subprocess.PIPE)
+        cpus, args = json.loads(out)
+        self.assertEqual(args, ['two words', '*', ''])
+        return cpus
+
+    @unittest.skipUnless(os.getuid() == 0, 'root host')
+    def test_ffmpeg_from_root_shares_the_lane(self):
+        wanted = ALLOWED if len(ALLOWED) <= 8 else ALLOWED.intersection(range(8)) or set(sorted(ALLOWED)[:8])
+        self.assertEqual(self.ffmpeg_cpus(), sorted(wanted))
+        narrow = sorted(ALLOWED)[-2:]
+        self.assertEqual(self.ffmpeg_cpus(['/usr/bin/taskset', '-c', ','.join(map(str, narrow))]), narrow)
+
+    @unittest.skipUnless(os.getuid() == 0, 'root host')
+    def test_ffmpeg_from_a_site_account_keeps_every_cpu(self):
+        account = ['/usr/bin/setpriv', '--reuid=nobody', '--regid=nobody', '--clear-groups']
+        self.assertEqual(self.ffmpeg_cpus(account), sorted(ALLOWED))
+
+    def test_ffmpeg_keeps_input_output_and_status(self):
+        env = {**os.environ, 'FFMPEG_AGENT_EXEC': '/bin/sh'}
+        done = subprocess.run([str(FFMPEG), '-c', 'cat; echo bad >&2; exit 17'], input=b'\0frames',
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self.assertEqual((done.stdout, done.stderr, done.returncode), (b'\0frames', b'bad\n', 17))
+
+    def test_ffmpeg_missing_binary_says_how_to_fix_it(self):
+        done = subprocess.run([str(FFMPEG), '-version'], stderr=subprocess.PIPE,
+                              env={**os.environ, 'FFMPEG_AGENT_EXEC': '/nonexistent/ffmpeg'})
+        self.assertEqual(done.returncode, 127)
+        self.assertIn(b'/nonexistent/ffmpeg', done.stderr)
 
     @unittest.skipUnless(os.getuid() == 0 and Path('/var/lib/agentbrowser/tmp').exists(), 'root host')
     def test_sandboxed_inheritance(self):
