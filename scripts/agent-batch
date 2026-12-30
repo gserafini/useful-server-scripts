@@ -1,25 +1,46 @@
 #!/usr/bin/python3 -IS
-"""Launch one background job and its ordinary descendants in a shared CPU set."""
+"""Launch one background job and its ordinary descendants on at most eight CPUs."""
 import os
 import sys
+
+
+def room_is_capped():
+    """True when this process runs in a control group with its own CPU limit."""
+    try:
+        with open('/proc/self/cgroup') as groups:
+            for line in groups:
+                _, names, path = line.rstrip('\n').split(':', 2)
+                if 'cpu' in names.split(','):
+                    with open('/sys/fs/cgroup/{}{}/cpu.cfs_quota_us'.format(names, path)) as quota:
+                        return int(quota.read()) > 0
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def main(argv):
     if not argv or argv[0] in ('-h', '--help'):
         print('Usage: agent-batch COMMAND [ARG ...]\n'
-              'Share CPUs 0-7 for offline rendering, QA or builds on a large Linux host.\n'
+              'Run offline rendering, QA or a build on eight CPUs of a large Linux host: any eight when\n'
+              'the caller already has its own CPU limit, otherwise the shared group 0-7.\n'
               'Preserves narrower caller limits. No reservations, no change to running jobs.')
         return 0 if argv else 64
 
     allowed = os.sched_getaffinity(0)
-    # Chrome GPU workers select the low IDs themselves. A high lane would
-    # put those workers outside the process tree budget (I439).
-    # Always use the same eight logical processors for unrestricted callers.
-    # Never widen a caller's own taskset or cgroup. Small / disjoint sets
-    # can occur on another host or in an already constrained CI environment.
+    # Programs size their thread pools by the CPUs they may use, so eight is the most
+    # any one job sees. Never widen a caller's own taskset or cgroup. Small / disjoint
+    # sets can occur on another host or in an already constrained CI environment.
     if len(allowed) > 8:
-        shared = allowed.intersection(range(8))
-        os.sched_setaffinity(0, shared or sorted(allowed)[:8])
+        cpus = sorted(allowed)
+        if room_is_capped():
+            # The control group is the budget. Spread jobs out: a dozen browsers pinned to
+            # the same eight CPUs queued behind each other while forty stood idle (I439).
+            start = os.getpid() % (len(cpus) // 8) * 8
+            os.sched_setaffinity(0, cpus[start:start + 8])
+        else:
+            # No budget of its own: one shared group of eight for everybody. Chrome GPU
+            # workers select the low IDs themselves, so a higher group would leak.
+            os.sched_setaffinity(0, allowed.intersection(range(8)) or cpus[:8])
 
     # Keep the original PID, signals, status, process group and browser pipe FDs.
     os.execvp(argv[0], argv)

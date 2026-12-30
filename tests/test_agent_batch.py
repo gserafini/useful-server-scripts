@@ -16,6 +16,30 @@ REPORT = 'import os,json,sys;print(json.dumps([sorted(os.sched_getaffinity(0)),s
 ALLOWED = os.sched_getaffinity(0)
 
 
+def capped():
+    """True when this test runs in a control group with its own CPU limit."""
+    try:
+        with open('/proc/self/cgroup') as groups:
+            for line in groups:
+                _, names, path = line.rstrip('\n').split(':', 2)
+                if 'cpu' in names.split(','):
+                    with open('/sys/fs/cgroup/{}{}/cpu.cfs_quota_us'.format(names, path)) as quota:
+                        return int(quota.read()) > 0
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def lanes(cpus):
+    """The CPU sets agent-batch may give a caller that is allowed these CPUs."""
+    cpus = sorted(cpus)
+    if len(cpus) <= 8:
+        return [cpus]
+    if capped():
+        return [cpus[i * 8:i * 8 + 8] for i in range(len(cpus) // 8)]
+    return [[c for c in cpus if c < 8] or cpus[:8]]
+
+
 class BatchTests(unittest.TestCase):
     def check_wrapper(self, argv, initial, wanted):
         # Restrict the disposable test child only.
@@ -24,26 +48,38 @@ class BatchTests(unittest.TestCase):
         cli = ['/usr/bin/taskset', '-c', ','.join(map(str, sorted(initial)))] + argv + probe
         result = subprocess.run(cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         cpus, args = json.loads(result.stdout)
-        self.assertEqual(cpus, sorted(wanted))
+        self.assertIn(cpus, wanted)
         self.assertEqual(args, probe[4:])
         self.assertEqual(os.sched_getaffinity(0), before)
 
     def test_shared_lane_and_inheritance(self):
-        target = ALLOWED if len(ALLOWED) <= 8 else ALLOWED.intersection(range(8)) or set(sorted(ALLOWED)[:8])
-        self.check_wrapper([str(BATCH), str(BATCH)], ALLOWED, target)
-        self.check_wrapper([str(BATCH)], target, target)
+        self.check_wrapper([str(BATCH), str(BATCH)], ALLOWED, lanes(ALLOWED))
+        for lane in lanes(ALLOWED):
+            self.check_wrapper([str(BATCH)], lane, [lane])
 
     def test_respect_restricted_parent(self):
         narrow = set(sorted(ALLOWED)[-2:])
-        self.check_wrapper([str(BATCH)], narrow, narrow)
+        self.check_wrapper([str(BATCH)], narrow, [sorted(narrow)])
         disjoint = ALLOWED.difference(range(8))
         if disjoint:
-            self.check_wrapper([str(BATCH)], disjoint, sorted(disjoint)[:8])
+            self.check_wrapper([str(BATCH)], disjoint, lanes(disjoint))
 
     def test_partial_overlap(self):
         partial = ALLOWED.difference(range(4))
         if len(partial) > 8 and partial.intersection(range(8)):
-            self.check_wrapper([str(BATCH)], partial, partial.intersection(range(8)))
+            self.check_wrapper([str(BATCH)], partial, lanes(partial))
+
+    @unittest.skipUnless(os.getuid() == 0 and Path('/run/systemd/system').exists() and len(ALLOWED) >= 24, 'large systemd host')
+    def test_spreads_jobs_only_under_a_cpu_limit(self):
+        loop = 'for i in $(seq 24); do "$0" /usr/bin/python3 -IS -c "$1"; done'
+        def seen(*limit):
+            out = subprocess.check_output(['systemd-run', '-q', '--wait', '--pipe', '--collect', *limit,
+                                           '/bin/sh', '-c', loop, str(BATCH), REPORT])
+            return [json.loads(line)[0] for line in out.splitlines()]
+        self.assertEqual(seen(), [list(range(8))] * 24)
+        spread = seen('--property', 'CPUQuota=1200%')
+        self.assertEqual({len(cpus) for cpus in spread}, {8})
+        self.assertGreater(len({cpus[0] for cpus in spread}), 2)
 
     def test_cli(self):
         self.assertIn(b'Usage:', subprocess.check_output([str(BATCH), '--help']))
@@ -66,8 +102,7 @@ class BatchTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getuid() == 0, 'root host')
     def test_ffmpeg_from_root_shares_the_lane(self):
-        wanted = ALLOWED if len(ALLOWED) <= 8 else ALLOWED.intersection(range(8)) or set(sorted(ALLOWED)[:8])
-        self.assertEqual(self.ffmpeg_cpus(), sorted(wanted))
+        self.assertIn(self.ffmpeg_cpus(), lanes(ALLOWED))
         narrow = sorted(ALLOWED)[-2:]
         self.assertEqual(self.ffmpeg_cpus(['/usr/bin/taskset', '-c', ','.join(map(str, narrow))]), narrow)
 
@@ -94,8 +129,7 @@ class BatchTests(unittest.TestCase):
         cmd = [str(BROWSER), *child[1:]]
         out = subprocess.check_output(cmd, env={**os.environ, 'CHROME_AGENTBROWSER_EXEC': '/usr/bin/python3'})
         actual, args = json.loads(out)
-        wanted = ALLOWED if len(ALLOWED) <= 8 else ALLOWED.intersection(range(8)) or set(sorted(ALLOWED)[:8])
-        self.assertEqual(actual, sorted(wanted))
+        self.assertIn(actual, lanes(ALLOWED))
         self.assertEqual(args, [])
 
 

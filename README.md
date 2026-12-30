@@ -518,14 +518,23 @@ build or offline video job on the same CPUs, use `agent-batch COMMAND [ARG ...]`
 `agent-batch npm run build`. This requires Linux and Python 3 with affinity support.
 The helper must be installed beside both launcher scripts. Use the normal installer for the CLI symlink.
 
-Ordinary children inherit the same affinity. On an unrestricted host with more than eight
-logical CPUs the set is 0–7, including the low IDs used by software graphics workers. A caller
-restricted to eight or fewer keeps its existing set. Larger restrictions use their overlap
-with 0–7, or their first eight IDs if disjoint. A program can change its own affinity.
-This limits parallel CPU use, not the number of queued threads or the system load average.
-It neither reserves cores nor affects existing work.
+`agent-batch` lets a job use eight CPUs, so programs that size their thread pools by CPU count stay
+reasonable. Children inherit the same set. Which eight depends on the caller:
 
-`ffmpeg-agent.sh` gives plain `ffmpeg` commands the same limit when root starts them. ffmpeg opens
+- **The caller's control group has its own CPU limit:** any eight, spread over the host. The limit is
+  the budget. Work over it waits inside the group and does not count toward the load average.
+- **No such limit:** the shared group 0–7. This caps CPU use, but jobs queue behind each other there
+  and the queue counts as load.
+
+A caller restricted to eight or fewer CPUs keeps its set. A larger restriction uses its overlap with
+0–7, or its first eight IDs if disjoint. A program can change its own affinity. Existing work is not
+affected.
+
+`config/systemd/claudegram-turn-cpu.conf` is the limit for services that each run one agent room: 12 of
+48 CPUs, with a low share so websites go first. Twelve browser tests at once took 8.8 seconds each with
+it and 13.6 seconds in the shared group, and added about a third of the load.
+
+`ffmpeg-agent.sh` sends plain `ffmpeg` commands through `agent-batch` when root starts them. ffmpeg opens
 threads for every CPU it may use, so a few contact sheets or encodes at once can fill a server. Other
 accounts, such as a website converting an upload, keep every CPU. To install it, move the real program
 to `/usr/local/libexec/ffmpeg` and point `/usr/local/bin/ffmpeg` at the script. Later updates replace

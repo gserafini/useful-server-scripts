@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `agent-batch` spreads jobs over all CPUs when the caller's control group has its own CPU limit. `config/systemd/claudegram-turn-cpu.conf` sets that limit for each agent room. Before, every room's browsers queued on CPUs 0–7 while the other 40 stood idle.
+
 - `ffmpeg-agent.sh` keeps ffmpeg started by root on the same eight CPUs as the shared browsers. Five contact sheets at once used 40% less CPU time with identical pictures. Website accounts are not limited.
 
 - Shared Chrome and Playwright MCP launchers now use the same eight logical CPUs for new jobs on a large Linux host. Offline jobs can join them with `agent-batch`.
